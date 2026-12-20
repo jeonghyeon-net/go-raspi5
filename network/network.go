@@ -1,0 +1,256 @@
+// Package network connects Ethernet devices, such as the cable (eth) and
+// Wi-Fi (wifi), to Go's net package. After Start, net.Dial, net.Listen,
+// net/http and TLS work as on any other computer:
+//
+//	n, err := network.Start(dev, network.Config{}) // DHCP
+//	err = n.Wait(30 * time.Second)
+//	err = network.SetClock("pool.ntp.org") // certificates need the time
+//	resp, err := http.Get("https://example.com")
+//
+// To trust the certificate authorities of the web, a program also imports
+// golang.org/x/crypto/x509roots/fallback.
+//
+// The TCP/IP stack is gVisor's, for IPv4. Start may be called for several
+// devices: connections leave through the first one whose link is up.
+package network
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	gnet "github.com/usbarmory/go-net"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+)
+
+// Device sends and receives Ethernet frames, without their checksum (FCS).
+type Device interface {
+	HardwareAddr() net.HardwareAddr
+
+	// ReadFrame waits for a frame, copies it into buf and returns its
+	// length. An error means that the device is gone for good.
+	ReadFrame(buf []byte) (int, error)
+
+	// WriteFrame sends a frame, which it must not keep. It may wait for
+	// the frames before it, but not for the link: without one, frames are
+	// lost. There is one call at a time.
+	WriteFrame(frame []byte) error
+
+	// Link returns the channel that receives the state of the link, up or
+	// down, at first and after each change. After a change of the network
+	// behind the link it must receive false, then true.
+	Link() <-chan bool
+}
+
+// Config is the IPv4 configuration of an interface.
+type Config struct {
+	Address netip.Prefix // such as 192.168.0.2/24; if not set, DHCP is used
+	Gateway netip.Addr
+	DNS     []netip.Addr
+
+	Hostname string // sent to the DHCP server
+}
+
+// maxFrame is an Ethernet header and the MTU of 1500 bytes, with room for the
+// four more bytes that gnet asks for.
+const maxFrame = gnet.MTU + gnet.EthernetMaximumSize
+
+// host is a TCP/IP stack and its interfaces, in order of preference.
+type host struct {
+	stack  *stack.Stack
+	setDNS func(servers []string) // as net.SetDefaultNS
+
+	mu         sync.Mutex
+	interfaces []*Interface
+}
+
+func newHost(setDNS func([]string)) (*host, error) {
+	h := &host{stack: stack.New(gnet.DefaultStackOptions), setDNS: setDNS}
+	lo := gnet.GVisorStack{Stack: h.stack, NICID: 2} // takes 1 itself
+	if err := lo.EnableLoopback(); err != nil {
+		return nil, fmt.Errorf("network: %w", err)
+	}
+	return h, nil
+}
+
+// socket is a net.SocketFunc.
+func (h *host) socket(ctx context.Context, network string, family, sotype int, laddr, raddr net.Addr) (any, error) {
+	g := gnet.GVisorStack{Stack: h.stack}
+	return g.Socket(ctx, network, family, sotype, laddr, raddr)
+}
+
+// Interface is a device with an address in a network.
+type Interface struct {
+	host   *host
+	dev    Device
+	gnet   *gnet.GVisorStack
+	static Config
+
+	txMu sync.Mutex // keeps the frames in order
+	tx   [maxFrame]byte
+
+	mu      sync.Mutex
+	up      bool
+	config  Config
+	err     error
+	changed chan struct{} // closed, and replaced, when one of the above changes
+}
+
+func (h *host) start(dev Device, cfg Config) (*Interface, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := &Interface{
+		host:    h,
+		dev:     dev,
+		gnet:    &gnet.GVisorStack{Stack: h.stack, NICID: tcpip.NICID(len(h.interfaces) + 2)},
+		static:  cfg,
+		changed: make(chan struct{}),
+	}
+	if err := n.gnet.Configure(dev.HardwareAddr(), cfg.Address, cfg.Gateway); err != nil {
+		return nil, fmt.Errorf("network: %w", err)
+	}
+	n.gnet.SetWriteNotify(n.transmit)
+	h.stack.DisableNIC(n.gnet.NICID)
+	h.interfaces = append(h.interfaces, n)
+	go n.receive()
+	go n.follow()
+	return n, nil
+}
+
+// transmit passes one frame from the stack to the device.
+func (n *Interface) transmit([]byte) {
+	n.txMu.Lock()
+	defer n.txMu.Unlock()
+	if size, err := n.gnet.WriteOutboundPacket(n.tx[:]); err == nil && size > 0 {
+		n.dev.WriteFrame(n.tx[:size]) // a lost frame is for TCP to notice
+	}
+}
+
+// receive passes the frames of the device to the stack.
+func (n *Interface) receive() {
+	buf := make([]byte, maxFrame)
+	for {
+		size, err := n.dev.ReadFrame(buf)
+		if err != nil {
+			n.host.stack.DisableNIC(n.gnet.NICID)
+			n.change(func() { n.err = err })
+			return
+		}
+		n.gnet.RecvInboundPacket(buf[:size])
+	}
+}
+
+// follow configures the interface whenever the link comes up.
+func (n *Interface) follow() {
+	stop := func() {}
+	for up := range n.dev.Link() {
+		stop()
+		stop = func() {}
+		n.change(func() { n.up = up })
+		if !up {
+			n.host.stack.DisableNIC(n.gnet.NICID)
+			continue
+		}
+		n.host.stack.EnableNIC(n.gnet.NICID)
+		if n.static.Address.IsValid() {
+			n.set(n.static)
+			stop = func() { n.set(Config{}) }
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go n.gnet.DHCP(ctx, &gnet.DHCPConfig{Hostname: n.static.Hostname, OnLease: n.lease})
+		stop = func() {
+			cancel()
+			// the client gives its address back before the next one starts
+			n.until(time.Second, func() bool { return !n.config.Address.IsValid() })
+		}
+	}
+}
+
+func (n *Interface) lease(l *gnet.DHCPLease) {
+	if l == nil {
+		n.set(Config{})
+	} else {
+		n.set(Config{Address: l.Address, Gateway: l.Gateway, DNS: l.DNS})
+	}
+}
+
+func (n *Interface) set(c Config) {
+	c.Hostname = n.static.Hostname
+	n.change(func() { n.config = c })
+
+	n.host.mu.Lock()
+	defer n.host.mu.Unlock()
+	var servers []string
+	for _, i := range n.host.interfaces {
+		for _, a := range i.Config().DNS {
+			servers = append(servers, netip.AddrPortFrom(a, 53).String())
+		}
+	}
+	n.host.setDNS(servers)
+
+	// the first route that fits is taken: neighbours, then by preference
+	routes := n.host.stack.GetRouteTable()
+	slices.SortStableFunc(routes, func(a, b tcpip.Route) int {
+		return cmp.Or(cmp.Compare(b.Destination.Prefix(), a.Destination.Prefix()), cmp.Compare(a.NIC, b.NIC))
+	})
+	n.host.stack.SetRouteTable(routes)
+}
+
+func (n *Interface) change(f func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	f()
+	close(n.changed)
+	n.changed = make(chan struct{})
+}
+
+// until waits until cond, called with n.mu held, is true.
+func (n *Interface) until(timeout time.Duration, cond func() bool) bool {
+	end := time.After(timeout)
+	for {
+		n.mu.Lock()
+		ok, changed := cond(), n.changed
+		n.mu.Unlock()
+		if ok {
+			return true
+		}
+		select {
+		case <-changed:
+		case <-end:
+			return false
+		}
+	}
+}
+
+// Config returns the configuration in use. Its Address is not valid while the
+// interface has none.
+func (n *Interface) Config() Config {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.config
+}
+
+// Wait waits until the interface has an address. After an error the interface
+// still comes up as soon as it can.
+func (n *Interface) Wait(timeout time.Duration) error {
+	n.until(timeout, func() bool { return n.config.Address.IsValid() || n.err != nil })
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	switch {
+	case n.err != nil:
+		return fmt.Errorf("network: %w", n.err)
+	case n.config.Address.IsValid():
+		return nil
+	case n.up:
+		return errors.New("network: no answer from a DHCP server")
+	}
+	return errors.New("network: no link")
+}
