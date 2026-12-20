@@ -9,18 +9,24 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 const tamago = "v1.27.5" // the version in go.mod
 
 //go:embed config.txt
 var configTxt []byte
+
+//go:embed runtime/preempt.go
+var preempt []byte
 
 const usage = `usage:
   raspi5 build [-o dir] [-tags list] [package]
@@ -88,8 +94,17 @@ func build(pkg, dir, tags string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	tmp, err := os.MkdirTemp("", "raspi5")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	overlay, err := addToRuntime(goCmd, tmp)
+	if err != nil {
+		return err
+	}
 	elf := filepath.Join(dir, "app.elf")
-	c := command(goCmd, "build", "-tags", "linkcpuinit,"+tags, "-trimpath",
+	c := command(goCmd, "build", "-overlay", overlay, "-tags", "linkcpuinit,"+tags, "-trimpath",
 		"-ldflags", "-T 0x210000 -R 0x1000 -s -w -checklinkname=0", "-o", elf, pkg)
 	c.Env = append(os.Environ(), "GOOS=tamago", "GOARCH=arm64", "GOARM64=v8.2,crypto",
 		"GOOSPKG=github.com/usbarmory/tamago")
@@ -107,6 +122,27 @@ func build(pkg, dir, tags string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "kernel_2712.img"), img, 0o644)
+}
+
+// addToRuntime writes into dir what makes go build compile our file together
+// with package runtime. The toolchain itself stays as it is.
+func addToRuntime(goCmd, dir string) (overlay string, err error) {
+	c := exec.Command(goCmd, "env", "GOROOT")
+	c.Stderr = os.Stderr
+	root, err := c.Output()
+	if err != nil {
+		return "", fmt.Errorf("finding TamaGo: %w", err)
+	}
+	file := filepath.Join(dir, "preempt.go")
+	replace := map[string]string{
+		filepath.Join(strings.TrimSpace(string(root)), "src", "runtime", "raspi5.go"): file,
+	}
+	b, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	overlay = filepath.Join(dir, "overlay.json")
+	return overlay, errors.Join(os.WriteFile(file, preempt, 0o644), os.WriteFile(overlay, b, 0o644))
 }
 
 // toolchain returns the TamaGo go command, which installs itself on first use.

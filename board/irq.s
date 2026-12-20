@@ -129,9 +129,12 @@ preempt:
 	MSR	$0, SPSel
 	MOVD	(688+72)(R20), R3	// LR
 	MOVD	g, R0
-	MOVD	const_gM(g), R4
-	MOVD	const_mGsignal(R4), g
-	MOVD	8(g), R4		// stack.hi
+	MOVD	runtime·raspi5GM(SB), R4
+	MOVD	(g)(R4), R4
+	MOVD	runtime·raspi5MGsignal(SB), R5
+	MOVD	(R4)(R5), g
+	MOVD	runtime·raspi5StackHi(SB), R5
+	MOVD	(g)(R5), R4
 	SUB	$80, R4
 	MOVD	R4, RSP
 	STP	(R0, R1), 8(RSP)
@@ -194,11 +197,6 @@ TEXT ·startTick(SB),NOSPLIT|NOFRAME,$0
 	MSR	R0, CNTV_TVAL_EL0
 	MOVD	$1, R0
 	MSR	R0, CNTV_CTL_EL0
-	RET
-
-// func getg() uintptr
-TEXT ·getg(SB),NOSPLIT,$0-8
-	MOVD	g, ret+0(FP)
 	RET
 
 // func counter() uint64

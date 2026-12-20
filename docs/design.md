@@ -111,7 +111,9 @@ interrupt, a timer or a woken goroutine waits, a busy core gives way within a
 fraction of a millisecond instead. On a real board with more endless loops than
 cores, the program saw an input change after 0.7 ms at worst, usually in less than
 0.1 ms, and the garbage collector paused it for at most 0.5 ms. `board/preempt.go`
-has the details. One call that stays in assembly, such as the hash of many
+has the details. The part that looks into the runtime is a file that `raspi5 build`
+adds to it with `-overlay`, so it uses names, and a version of Go that it does not
+fit stops the build. One call that stays in assembly, such as the hash of many
 megabytes, still holds its core until it returns.
 
 ## Errors
