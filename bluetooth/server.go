@@ -109,6 +109,9 @@ func (a *Adapter) AddService(service UUID, chars ...*Characteristic) error {
 		if c.Flags&(Write|WriteCommand) != 0 {
 			h.WriteValue = c.write
 		}
+		if c.Flags&WriteCommand != 0 {
+			a.commands[value] = c
+		}
 		if c.Flags&Notify != 0 {
 			h.ReadCCCD = func() (uint16, error) {
 				c.mu.Lock()
@@ -152,6 +155,18 @@ func (a *Adapter) filter(conn uint16, pdu []byte) (handled bool) {
 			return true
 		}
 		return false
+
+	case hci.OpWriteCmd: // hci drops it
+		if len(pdu) < 3 {
+			return true
+		}
+		a.mu.Lock()
+		c := a.commands[le.Uint16(pdu[1:])]
+		a.mu.Unlock()
+		if c != nil {
+			c.write(pdu[3:])
+		}
+		return true
 
 	case hci.OpFindByTypeReq:
 		if len(pdu) < 7 {

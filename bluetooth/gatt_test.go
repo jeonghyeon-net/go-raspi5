@@ -190,6 +190,35 @@ func TestGATT(t *testing.T) {
 	}
 }
 
+// TestWriteCommand sends writes that are not acknowledged, which arrive in order.
+func TestWriteCommand(t *testing.T) {
+	a, b, _, _ := pair(t)
+	written := make(chan []byte, 100)
+	c := &Characteristic{UUID: charA, Flags: WriteCommand, OnWrite: func(v []byte) error { written <- v; return nil }}
+	if err := errors.Join(a.AddService(serviceA, c), a.Advertise(Advertisement{})); err != nil {
+		t.Fatal(err)
+	}
+	d, err := b.Connect(within(t, 5*time.Second), a.HCI.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	r, err := d.Characteristic(serviceA, charA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range cap(written) {
+		if err := r.Write(bytes.Repeat([]byte{byte(i)}, 1+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range cap(written) {
+		if v := receive(t, written); !bytes.Equal(v, bytes.Repeat([]byte{byte(i)}, 1+i)) {
+			t.Fatalf("write %d: % x", i, v)
+		}
+	}
+}
+
 func TestConnectTimeout(t *testing.T) {
 	a, b, _, _ := pair(t)
 	to := a.HCI.Address()

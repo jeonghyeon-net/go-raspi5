@@ -21,6 +21,7 @@
 package bluetooth
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
@@ -87,6 +88,7 @@ type Adapter struct {
 	devices     map[uint16]*Device
 	services    []hci.Service
 	chars       map[uint16]*Characteristic // by the handle of their CCCD
+	commands    map[uint16]*Characteristic // with WriteCommand, by the handle of their value
 	onConnect   func(*Device)
 }
 
@@ -97,6 +99,7 @@ func newAdapter(p port, cfg Config) (*Adapter, error) {
 		connected: make(chan *Device, 1),
 		devices:   map[uint16]*Device{},
 		chars:     map[uint16]*Characteristic{},
+		commands:  map[uint16]*Characteristic{},
 	}
 	if a.name == "" {
 		a.name = "Raspberry Pi"
@@ -176,6 +179,7 @@ func (a *Adapter) opened(e hci.ConnectionComplete) {
 	a.mu.Unlock()
 	switch {
 	case !mine:
+		go a.faster(e.Handle)
 		if f != nil {
 			go f(d)
 		}
@@ -193,6 +197,17 @@ func (a *Adapter) opened(e hci.ConnectionComplete) {
 	if mine && e.Status == 0 && on {
 		a.HCI.LESetAdvertiseEnable(true)
 	}
+}
+
+// faster asks the device that connected to us, which sets the interval of the
+// connection, for 15 ms, the shortest that phones of Apple accept.
+func (a *Adapter) faster(conn uint16) {
+	const request, interval, timeout = 0x12, 12, 500 // units of 1.25 ms and 10 ms
+	p := []byte{request, 1, 8, 0}
+	for _, v := range []uint16{interval, interval, 0, timeout} {
+		p = binary.LittleEndian.AppendUint16(p, v)
+	}
+	a.HCI.SendACLPacket(conn, hci.CIDSignaling, p)
 }
 
 func (a *Adapter) closed(conn uint16, reason ble.DisconnectReason) {
