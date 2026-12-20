@@ -22,6 +22,7 @@ var examples = []struct {
 	card   bool     // put an SD card with an empty FAT32 file system in
 	stick  bool     // plug in a USB stick like it
 	flash  bool     // connect a flash memory to SPI 0
+	sound  bool     // the Bluetooth speaker must hear something
 	qemu   []string // extra options
 	alone  bool     // it has to keep up with time: try again if the computer was busy
 	starts int      // times to start it, once if 0
@@ -32,12 +33,14 @@ var examples = []struct {
 	{name: "fan"},
 	{name: "gpio"},
 	{name: "hdmi"},
+	{name: "headphones", sound: true},
 	{name: "hello"},
 	{name: "i2c", qemu: []string{"-device", "tmp105,bus=rp1-i2c1,address=0x48"}, want: "0x48"},
 	{name: "i2s", alone: true, qemu: []string{"-machine", "audiodev=a", "-audiodev", "none,id=a,timer-period=1000"}},
 	{name: "interrupts"},
 	{name: "kv", card: true, starts: 2, want: "started 2 times"},
 	{name: "pwm"},
+	{name: "receiver"},
 	{name: "sdcard", card: true},
 	{name: "spi", flash: true, want: "bf 25 41"},
 	{name: "uart"},
@@ -116,6 +119,10 @@ func TestExamples(t *testing.T) {
 				}
 				e.qemu = append(e.qemu, "-drive", "if=none,id=flash,format=raw,file="+file, "-device", "sst25vf016b,bus=rp1-spi0,cs=0,drive=flash")
 			}
+			wav := filepath.Join(t.TempDir(), "speaker.wav")
+			if e.sound {
+				e.qemu = append(e.qemu, "-machine", "bt-wav="+wav)
+			}
 			dir := t.TempDir()
 			var out []byte
 			run := func() error {
@@ -137,6 +144,11 @@ func TestExamples(t *testing.T) {
 				}
 				if err != nil {
 					t.Fatalf("%v\n%s", err, out)
+				}
+			}
+			if e.sound {
+				if b, err := os.ReadFile(wav); err != nil || len(b) < 500_000 || len(bytes.Trim(b[44:], "\x00")) < 100_000 {
+					t.Errorf("the speaker heard nothing: %d bytes, %v", len(b), err)
 				}
 			}
 			if !strings.Contains(string(out), e.want) {

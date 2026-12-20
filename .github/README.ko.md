@@ -107,6 +107,7 @@ go run ./cmd/raspi5 try root@raspberrypi.local ./examples/hello
 | [`usb`](../usb) | 키보드, 마우스, 디스크, 시리얼 포트, MIDI, 오디오 | [usb](../examples/usb/main.go) |
 | [`hdmi`](../hdmi) | 티어링 없는 화면 출력 (`image.RGBA`) | [hdmi](../examples/hdmi/main.go) |
 | [`bluetooth`](../bluetooth) | 블루투스 LE 검색, 광고, GATT 서버와 클라이언트 | [bluetooth](../examples/bluetooth/main.go) |
+| [`bluetooth/audio`](../bluetooth/audio) | 블루투스 이어폰과 스피커로 소리 보내기, 휴대폰 소리 받기 (블루투스 클래식, A2DP) | [headphones](../examples/headphones/main.go), [receiver](../examples/receiver/main.go) |
 
 Wi-Fi에는 칩 펌웨어가 필요하며, `raspi5 firmware`로 받을 수 있습니다. 블루투스 칩의 업데이트도 같은 명령으로 받지만, 없어도 동작합니다. 전체 구조는 [설계 문서](../docs/design.md)에 있습니다.
 
@@ -118,7 +119,7 @@ Wi-Fi에는 칩 펌웨어가 필요하며, `raspi5 firmware`로 받을 수 있�
 - USB 장치. 컨트롤러 두 개는 동작하지만 장치를 꽂아 보지는 못했습니다.
 - 케이블을 연결한 유선 랜. 포트 내부 루프백으로는 900Mbit/s가 나왔습니다.
 - 모니터에 나오는 HDMI 화면. 칩 안에서 화면을 다시 읽어 픽셀 단위로 비교했습니다.
-- Wi-Fi 네트워크 접속과 블루투스 연결. 검색은 둘 다 됩니다.
+- Wi-Fi 네트워크 접속과 블루투스 LE, 클래식 연결. 검색은 모두 됩니다.
 - SD 카드 쓰기와, 쓰기가 필요한 `kv`. 지금까지는 읽기만 확인했습니다.
 - 디버그 UART 출력과 새로 만든 SD 카드로 부팅하기. 프로그램은 리눅스가 설치된 기존 카드에서 실행했습니다.
 - 프로세서가 C1 버전인 초기 보드.
@@ -127,7 +128,7 @@ Wi-Fi에는 칩 펌웨어가 필요하며, `raspi5 firmware`로 받을 수 있�
 
 - IPv4만 지원합니다.
 - Wi-Fi는 개방형과 WPA2 네트워크에 접속합니다. WPA3 전용 네트워크는 지원하지 않습니다.
-- 블루투스 LE 연결은 암호화되지 않습니다.
+- 블루투스 LE 연결은 암호화되지 않습니다. 블루투스 클래식은 소리(SBC 코덱)를 지원하고, 통화, 키보드, 시리얼 포트는 아직 지원하지 않습니다.
 - HDMI로 소리는 나오지 않습니다. 4K 60Hz처럼 픽셀 클럭이 340MHz를 넘는 모드는 부팅할 때 펌웨어가 설정한 경우에만 쓸 수 있습니다.
 - 시계는 1970년부터 시작합니다. HTTPS를 쓰기 전에 `network.SetClock`을 호출하세요.
 

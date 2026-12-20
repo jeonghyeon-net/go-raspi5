@@ -107,6 +107,7 @@ go run ./cmd/raspi5 try root@raspberrypi.local ./examples/hello
 | [`usb`](../usb) | キーボード、マウス、ディスク、シリアルポート、MIDI、オーディオ | [usb](../examples/usb/main.go) |
 | [`hdmi`](../hdmi) | ティアリングのない画面出力（`image.RGBA`） | [hdmi](../examples/hdmi/main.go) |
 | [`bluetooth`](../bluetooth) | Bluetooth LE のスキャン、アドバタイズ、GATT サーバーとクライアント | [bluetooth](../examples/bluetooth/main.go) |
+| [`bluetooth/audio`](../bluetooth/audio) | Bluetooth のイヤホンやスピーカーへの再生と、スマートフォンからの受信（Bluetooth Classic、A2DP） | [headphones](../examples/headphones/main.go), [receiver](../examples/receiver/main.go) |
 
 Wi-Fi にはチップのファームウェアが必要で、`raspi5 firmware` でダウンロードできます。Bluetooth チップの更新も同じコマンドで入手できますが、なくても動作します。全体の構成は[設計ドキュメント](../docs/design.md)（英語）にあります。
 
@@ -118,7 +119,7 @@ Wi-Fi にはチップのファームウェアが必要で、`raspi5 firmware` �
 - USB デバイス。2 つのコントローラーは動作しますが、デバイスは接続していません。
 - ケーブルを使ったイーサネット。ポート内部のループバックでは 900 Mbit/s が出ました。
 - モニターでの HDMI 表示。チップ内で画面を読み戻し、ピクセル単位で比較しました。
-- Wi-Fi ネットワークと Bluetooth 機器への接続。スキャンはどちらも動作します。
+- Wi-Fi ネットワークへの接続と、Bluetooth LE、Classic の接続。スキャンはいずれも動作します。
 - SD カードへの書き込みと、それを使う `kv`。確認したのは読み取りだけです。
 - デバッグ UART への出力と、新しく作った SD カードからの起動。プログラムは既存の Linux のカードから起動しました。
 - プロセッサーが C1 版の初期のボード。
@@ -127,7 +128,7 @@ Wi-Fi にはチップのファームウェアが必要で、`raspi5 firmware` �
 
 - IPv4 のみに対応します。
 - Wi-Fi はオープンネットワークと WPA2 に対応します。WPA3 専用のネットワークには接続できません。
-- Bluetooth LE の接続は暗号化されません。
+- Bluetooth LE の接続は暗号化されません。Bluetooth Classic はオーディオ（SBC コーデック）に対応し、通話、キーボード、シリアルポートには対応していません。
 - HDMI から音声は出ません。4K 60 Hz など、ピクセルクロックが 340 MHz を超えるモードは、起動時にファームウェアが設定した場合だけ使えます。
 - 時計は 1970 年から始まります。HTTPS を使う前に `network.SetClock` を呼び出してください。
 

@@ -56,7 +56,8 @@ uses `uart`, `usb` switches the ports' power with `gpio`, `sd` and `wifi` share
 | `network`   | DHCP, then the whole `net` package         | `usbarmory/go-net`, gVisor |
 | `usb`       | host controllers and hubs; packages below it for keyboards and mice, disks, serial ports, MIDI and audio | RP1 xHCI |
 | `hdmi`      | `draw.Image`                               | display scaler (HVS), own mode setting |
-| `bluetooth` | scan, advertise, GATT server and client    | `tinygo.org/x/bluetooth` |
+| `bluetooth` | LE: scan, advertise, GATT server and client | `tinygo.org/x/bluetooth` |
+| `bluetooth/audio` | Classic: sound to headphones, from phones | `bluetooth`, `tinygo.org/x/bluetooth/classic` |
 | `wifi`      | scan, join, Ethernet frames                | CYW43455 over SDIO     |
 
 `cmd/raspi5` builds an image, runs it in the emulator or once on a Pi, and

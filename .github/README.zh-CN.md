@@ -107,6 +107,7 @@ go run ./cmd/raspi5 try root@raspberrypi.local ./examples/hello
 | [`usb`](../usb) | 键盘、鼠标、磁盘、串口、MIDI 和音频 | [usb](../examples/usb/main.go) |
 | [`hdmi`](../hdmi) | 无撕裂的屏幕输出（`image.RGBA`） | [hdmi](../examples/hdmi/main.go) |
 | [`bluetooth`](../bluetooth) | 低功耗蓝牙：扫描、广播、GATT 服务端和客户端 | [bluetooth](../examples/bluetooth/main.go) |
+| [`bluetooth/audio`](../bluetooth/audio) | 向蓝牙耳机和音箱播放声音，也可接收手机的声音（经典蓝牙，A2DP） | [headphones](../examples/headphones/main.go), [receiver](../examples/receiver/main.go) |
 
 Wi-Fi 需要芯片固件，可用 `raspi5 firmware` 下载。该命令也能下载蓝牙芯片的更新，但不是必需的。整体结构请参阅[设计文档](../docs/design.md)（英文）。
 
@@ -118,7 +119,7 @@ Wi-Fi 需要芯片固件，可用 `raspi5 firmware` 下载。该命令也能下�
 - USB 设备。两个控制器都能工作，但还没有接过设备。
 - 通过网线连接的以太网。端口内部回环达到了 900 Mbit/s。
 - 显示器上的 HDMI 画面。画面已在芯片内读回并逐像素比较。
-- 加入 Wi-Fi 网络和建立蓝牙连接。两者的扫描功能均正常。
+- 加入 Wi-Fi 网络，以及建立低功耗蓝牙和经典蓝牙连接。扫描功能均正常。
 - 写入 SD 卡，以及依赖写入的 `kv`。只测试了读取。
 - 调试串口输出，以及从新制作的 SD 卡启动。测试时程序是从已有 Linux 系统的卡上启动的。
 - 采用 C1 版处理器的早期电路板。
@@ -127,7 +128,7 @@ Wi-Fi 需要芯片固件，可用 `raspi5 firmware` 下载。该命令也能下�
 
 - 仅支持 IPv4。
 - Wi-Fi 可加入开放网络和 WPA2 网络，不支持仅限 WPA3 的网络。
-- 低功耗蓝牙连接未加密。
+- 低功耗蓝牙连接未加密。经典蓝牙支持音频（SBC 编码），暂不支持通话、键盘和串口。
 - HDMI 不输出声音。像素时钟超过 340 MHz 的模式（例如 4K 60 Hz）只有在启动时由固件设置好才能使用。
 - 时钟从 1970 年开始。使用 HTTPS 之前请先调用 `network.SetClock`。
 

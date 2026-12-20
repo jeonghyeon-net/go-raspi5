@@ -11,12 +11,11 @@
 //	err = a.AddService(service, volume)
 //	err = a.Advertise(bluetooth.Advertisement{Services: []bluetooth.UUID{service}})
 //
-// The protocols are those of tinygo.org/x/bluetooth. Adapter.HCI gives access
-// to its lower layers, for example to Bluetooth Classic:
+// That is Bluetooth LE. Classic gives access to the other kind of Bluetooth, and
+// package audio plays to headphones and receives a phone's music with it. Both
+// kinds work at the same time.
 //
-//	host := hcihost.New(a.HCI, classic.MemKeys{})
-//	err = host.Init()
-//	devices, err := host.Inquiry(5 * time.Second)
+// The protocols are those of tinygo.org/x/bluetooth.
 //
 // Bluetooth LE connections are not encrypted: the library has no LE pairing.
 package bluetooth
@@ -27,6 +26,8 @@ import (
 	"sync"
 
 	"tinygo.org/x/bluetooth/ble"
+	"tinygo.org/x/bluetooth/classic"
+	"tinygo.org/x/bluetooth/classic/hcihost"
 	"tinygo.org/x/bluetooth/hci"
 )
 
@@ -123,6 +124,16 @@ func newAdapter(p port, cfg Config) (*Adapter, error) {
 	go a.events(t.wake)
 	go a.notifications()
 	return a, nil
+}
+
+// Classic returns the Bluetooth Classic side, which finds, pairs and connects
+// devices once its Init was called. Call Classic once. It keeps the keys of
+// paired devices in keys: classic.MemKeys{} forgets them at power-off, a type of
+// yours with the same three methods can store them, for example with package kv.
+func (a *Adapter) Classic(keys classic.KeyStore) *hcihost.Host {
+	h := hcihost.New(a.HCI, keys)
+	h.Name = a.name
+	return h
 }
 
 // events has hci handle the packets that came and looks at the results.

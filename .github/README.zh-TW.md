@@ -106,7 +106,8 @@ go run ./cmd/raspi5 try root@raspberrypi.local ./examples/hello
 | [`network`](../network) | DHCP 與 NTP，讓 Go 的 `net` 和 `net/http` 直接可用 | [ethernet](../examples/ethernet/main.go) |
 | [`usb`](../usb) | 鍵盤、滑鼠、磁碟、序列埠、MIDI 與音訊 | [usb](../examples/usb/main.go) |
 | [`hdmi`](../hdmi) | 無撕裂的螢幕輸出（`image.RGBA`） | [hdmi](../examples/hdmi/main.go) |
-| [`bluetooth`](../bluetooth) | 藍牙低功耗：掃描、廣播、GATT 伺服器與用戶端 | [bluetooth](../examples/bluetooth/main.go) |
+| [`bluetooth`](../bluetooth) | 低功耗藍牙：掃描、廣播、GATT 伺服器與用戶端 | [bluetooth](../examples/bluetooth/main.go) |
+| [`bluetooth/audio`](../bluetooth/audio) | 將聲音傳到藍牙耳機和喇叭，也能接收手機的聲音（傳統藍牙，A2DP） | [headphones](../examples/headphones/main.go), [receiver](../examples/receiver/main.go) |
 
 Wi-Fi 需要晶片韌體，可用 `raspi5 firmware` 下載。這個指令也能下載藍牙晶片的更新，但並非必要。整體架構請參閱[設計文件](../docs/design.md)（英文）。
 
@@ -118,7 +119,7 @@ Wi-Fi 需要晶片韌體，可用 `raspi5 firmware` 下載。這個指令也能�
 - USB 裝置。兩個控制器都能運作，但還沒有接過裝置。
 - 以網路線連接的乙太網路。連接埠內部迴路達到 900 Mbit/s。
 - 螢幕上的 HDMI 畫面。畫面已在晶片內讀回並逐像素比對。
-- 加入 Wi-Fi 網路與建立藍牙連線。兩者的掃描功能都正常。
+- 加入 Wi-Fi 網路，以及建立低功耗藍牙與傳統藍牙連線。掃描功能都正常。
 - 寫入 SD 卡，以及需要寫入的 `kv`。只測試了讀取。
 - 除錯序列埠輸出，以及從新製作的 SD 卡開機。測試時程式是從既有 Linux 系統的卡片啟動的。
 - 採用 C1 版處理器的早期電路板。
@@ -127,7 +128,7 @@ Wi-Fi 需要晶片韌體，可用 `raspi5 firmware` 下載。這個指令也能�
 
 - 僅支援 IPv4。
 - Wi-Fi 可加入開放網路與 WPA2 網路，不支援僅限 WPA3 的網路。
-- 藍牙低功耗連線未加密。
+- 低功耗藍牙連線未加密。傳統藍牙支援音訊（SBC 編碼），尚不支援通話、鍵盤與序列埠。
 - HDMI 不輸出聲音。像素時脈超過 340 MHz 的模式（例如 4K 60 Hz）只有在開機時由韌體設定好才能使用。
 - 時鐘從 1970 年開始。使用 HTTPS 之前，請先呼叫 `network.SetClock`。
 

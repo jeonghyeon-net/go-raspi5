@@ -107,6 +107,7 @@ go run ./cmd/raspi5 try root@raspberrypi.local ./examples/hello
 | [`usb`](../usb) | keyboards, mice, disks, serial ports, MIDI and audio | [usb](../examples/usb/main.go) |
 | [`hdmi`](../hdmi) | the screen as `image.RGBA`, without tearing | [hdmi](../examples/hdmi/main.go) |
 | [`bluetooth`](../bluetooth) | Bluetooth LE: scan, advertise, GATT server and client | [bluetooth](../examples/bluetooth/main.go) |
+| [`bluetooth/audio`](../bluetooth/audio) | sound to Bluetooth headphones and speakers, and from phones (Bluetooth Classic, A2DP) | [headphones](../examples/headphones/main.go), [receiver](../examples/receiver/main.go) |
 
 Wi-Fi needs the firmware of its chip, which `raspi5 firmware` downloads. The same command can download an optional update for the Bluetooth chip. The [design document](../docs/design.md) explains how the parts fit together.
 
@@ -118,7 +119,7 @@ Every example passes in the emulator. On a real Raspberry Pi 5 (8 GB, revision 1
 - USB devices. Both controllers run, but nothing was plugged in.
 - Ethernet over a cable. The port reached 900 Mbit/s through its own loopback.
 - HDMI on a monitor. The picture was read back inside the chip and compared pixel by pixel.
-- Joining a Wi-Fi network and a Bluetooth connection. Scanning works with both.
+- Joining a Wi-Fi network, and Bluetooth connections of both kinds, LE and Classic. Scanning works with all of them.
 - Writing to the SD card, and with it `kv`. The card was only read.
 - Messages on the debug UART, and starting from a newly made SD card. Programs were started from the card of an existing Linux system.
 - Older boards with the C1 version of the processor.
@@ -127,7 +128,7 @@ Every example passes in the emulator. On a real Raspberry Pi 5 (8 GB, revision 1
 
 - IPv4 only.
 - Wi-Fi joins open and WPA2 networks, not those that allow only WPA3.
-- Bluetooth LE connections are not encrypted.
+- Bluetooth LE connections are not encrypted. Bluetooth Classic has sound (SBC codec), but no ready-made support for calls, keyboards or serial ports.
 - HDMI carries no sound. Modes with a pixel clock above 340 MHz, such as 4K at 60 Hz, must be set by the firmware at start-up.
 - The clock starts in 1970. Call `network.SetClock` before using HTTPS.
 
