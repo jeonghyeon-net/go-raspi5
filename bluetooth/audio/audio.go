@@ -24,6 +24,7 @@ import (
 	"tinygo.org/x/bluetooth/classic"
 	"tinygo.org/x/bluetooth/classic/a2dp"
 	"tinygo.org/x/bluetooth/classic/avdtp"
+	"tinygo.org/x/bluetooth/classic/avrcp"
 	"tinygo.org/x/bluetooth/classic/hcihost"
 	"tinygo.org/x/bluetooth/classic/sbc"
 )
@@ -137,11 +138,15 @@ func (o *Output) Close() error {
 
 // Receive makes h, whose Init must not have been called, a speaker that others
 // find, pair with and play to. It runs play in a goroutine of its own whenever
-// one starts to play. Set h.Pairable to choose who may pair.
+// one starts to play, and applies the volume set there. Set h.Pairable to choose who may pair.
 func Receive(h *hcihost.Host, play func(*Input)) error {
 	sink := a2dp.NewSink(h)
+	volume := new(atomic.Uint32) // phones leave it to the speaker, computers often do not
+	volume.Store(avrcp.MaxVolume)
+	sink.RC.SetVolume(avrcp.MaxVolume)
+	sink.OnVolume = func(v byte) { volume.Store(uint32(v)) }
 	sink.OnStream = func(st *avdtp.Stream) {
-		play(&Input{From: st.Link().Conn().Addr, Rate: st.Config.Codec(a2dp.MaxBitpool).SampleRate,
+		play(&Input{volume: volume, From: st.Link().Conn().Addr, Rate: st.Config.Codec(a2dp.MaxBitpool).SampleRate,
 			st: st, dec: sbc.NewDecoder(), frame: make([]int16, 2*128)})
 	}
 	h.Discoverable = true
@@ -160,6 +165,7 @@ type Input struct {
 	seq    uint16
 	synced bool
 	lost   atomic.Uint64
+	volume *atomic.Uint32
 }
 
 // Read waits for sound and copies it to pcm. It returns io.EOF when the other
@@ -194,8 +200,10 @@ func (in *Input) decode(b []byte) {
 		}
 		b = b[n:]
 		ch := cfg.Channels()
+		v := float64(in.volume.Load()) / avrcp.MaxVolume
+		gain := v * v * v * (1 << 16) // sounds even to the ear
 		for i := range cfg.FrameSamples() {
-			in.pcm = append(in.pcm, int32(in.frame[i*ch])<<16, int32(in.frame[i*ch+ch-1])<<16)
+			in.pcm = append(in.pcm, int32(float64(in.frame[i*ch])*gain), int32(float64(in.frame[i*ch+ch-1])*gain))
 		}
 	}
 }

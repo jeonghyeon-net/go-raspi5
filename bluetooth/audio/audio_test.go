@@ -75,7 +75,8 @@ func TestPlayAndReceive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := out.SetVolume(60); err != nil {
+	const volume = 100
+	if err := out.SetVolume(volume); err != nil {
 		t.Error(err)
 	}
 
@@ -111,6 +112,7 @@ func TestPlayAndReceive(t *testing.T) {
 		t.Fatalf("%d samples came, %d sent", n, len(pcm))
 	}
 	for ch, want := range []float64{0.5, 0.25} {
+		want *= math.Pow(volume/127., 3)
 		if got := level(r.pcm[2*Rate/2:], ch, hz); math.Abs(got-want) > 0.01 {
 			t.Errorf("channel %d: a tone of level %.3f, want %.3f", ch, got, want)
 		}
