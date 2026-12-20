@@ -13,9 +13,10 @@ import (
 )
 
 var open = sync.OnceValues(func() (*host, error) {
-	h, err := newHost(net.SetDefaultNS)
+	h, err := newHost()
 	if err == nil {
 		net.SocketFunc = h.socket
+		net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: h.dialDNS}
 	}
 	return h, err
 })

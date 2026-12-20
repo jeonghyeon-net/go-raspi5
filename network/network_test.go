@@ -55,7 +55,7 @@ func (w *wire) WriteFrame(f []byte) error {
 
 func start(t testing.TB, dev Device, cfg Config) (*host, *Interface) {
 	t.Helper()
-	h, err := newHost(func([]string) {})
+	h, err := newHost()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,9 +174,18 @@ func TestDHCP(t *testing.T) {
 	x, y := cable()
 	names := make(chan string, 10)
 	go dhcpServer(y, 7, names)
-	h, _ := newHost(nil)
-	dns := make(chan []string, 10)
-	h.setDNS = func(s []string) { dns <- s }
+	h, _ := newHost()
+	dns := func() string {
+		c, err := h.dialDNS(t.Context(), "udp", "")
+		if err != nil {
+			return ""
+		}
+		defer c.Close()
+		return c.RemoteAddr().String()
+	}
+	if s := dns(); s != "" {
+		t.Errorf("DNS server %v before there is a network", s)
+	}
 	n, err := h.start(x, Config{Hostname: "pi"})
 	if err != nil {
 		t.Fatal(err)
@@ -192,12 +201,13 @@ func TestDHCP(t *testing.T) {
 		if name := <-names; name != "pi" {
 			t.Errorf("host name %q", name)
 		}
-		if s := <-dns; !slices.Equal(s, []string{"10.0.0.9:53"}) {
-			t.Errorf("DNS servers %v", s)
+		if s := dns(); s != "10.0.0.9:53" {
+			t.Errorf("DNS server %v", s)
 		}
 		x.link <- false
-		if s := <-dns; len(s) != 0 {
-			t.Errorf("DNS servers without a link: %v", s)
+		n.until(time.Second, func() bool { return !n.config.Address.IsValid() })
+		if s := dns(); s != "" {
+			t.Errorf("DNS server without a link: %v", s)
 		}
 		if err := n.Wait(10 * time.Millisecond); err == nil {
 			t.Error("an address without a link")
@@ -217,7 +227,7 @@ func TestDHCP(t *testing.T) {
 // Of two interfaces the first is used whenever its link is up, except for the
 // neighbours of the second.
 func TestTwoInterfaces(t *testing.T) {
-	h, err := newHost(func([]string) {})
+	h, err := newHost()
 	if err != nil {
 		t.Fatal(err)
 	}

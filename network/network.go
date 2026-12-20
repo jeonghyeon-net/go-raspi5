@@ -23,6 +23,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gnet "github.com/usbarmory/go-net"
@@ -64,15 +65,15 @@ const maxFrame = gnet.MTU + gnet.EthernetMaximumSize
 
 // host is a TCP/IP stack and its interfaces, in order of preference.
 type host struct {
-	stack  *stack.Stack
-	setDNS func(servers []string) // as net.SetDefaultNS
+	stack *stack.Stack
+	asked atomic.Uint32 // how often a name server was chosen
 
 	mu         sync.Mutex
 	interfaces []*Interface
 }
 
-func newHost(setDNS func([]string)) (*host, error) {
-	h := &host{stack: stack.New(gnet.DefaultStackOptions), setDNS: setDNS}
+func newHost() (*host, error) {
+	h := &host{stack: stack.New(gnet.DefaultStackOptions)}
 	lo := gnet.GVisorStack{Stack: h.stack, NICID: 2} // takes 1 itself
 	if err := lo.EnableLoopback(); err != nil {
 		return nil, fmt.Errorf("network: %w", err)
@@ -84,6 +85,22 @@ func newHost(setDNS func([]string)) (*host, error) {
 func (h *host) socket(ctx context.Context, network string, family, sotype int, laddr, raddr net.Addr) (any, error) {
 	g := gnet.GVisorStack{Stack: h.stack}
 	return g.Socket(ctx, network, family, sotype, laddr, raddr)
+}
+
+// dialDNS connects to a name server of the interfaces, another one each time.
+// Go's own list never changes after the first lookup, the network can.
+func (h *host) dialDNS(ctx context.Context, network, _ string) (net.Conn, error) {
+	h.mu.Lock()
+	var servers []netip.Addr
+	for _, i := range h.interfaces {
+		servers = append(servers, i.Config().DNS...)
+	}
+	h.mu.Unlock()
+	if len(servers) == 0 {
+		return nil, errors.New("network: no name server")
+	}
+	server := servers[int(h.asked.Add(1)-1)%len(servers)]
+	return new(net.Dialer).DialContext(ctx, network, netip.AddrPortFrom(server, 53).String())
 }
 
 // Interface is a device with an address in a network.
@@ -188,14 +205,6 @@ func (n *Interface) set(c Config) {
 
 	n.host.mu.Lock()
 	defer n.host.mu.Unlock()
-	var servers []string
-	for _, i := range n.host.interfaces {
-		for _, a := range i.Config().DNS {
-			servers = append(servers, netip.AddrPortFrom(a, 53).String())
-		}
-	}
-	n.host.setDNS(servers)
-
 	// the first route that fits is taken: neighbours, then by preference
 	routes := n.host.stack.GetRouteTable()
 	slices.SortStableFunc(routes, func(a, b tcpip.Route) int {
