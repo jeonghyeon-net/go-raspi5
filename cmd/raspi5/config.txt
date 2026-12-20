@@ -1,0 +1,7 @@
+# Raspberry Pi 5: run kernel_2712.img without an operating system
+arm_64bit=1
+kernel=kernel_2712.img
+kernel_address=0x200000
+os_check=0
+# keep the link to the RP1 chip (GPIO, Ethernet, USB) up
+pciex4_reset=0
