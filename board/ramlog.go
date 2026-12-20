@@ -14,20 +14,24 @@ import (
 // copies lie where Linux keeps its contiguous memory, which a boot rarely
 // touches.
 const (
-	ramEnd  = 0x3a000000
-	logSize = 1 << 20
+	reserved = 0x3a000000 // from here on
+	logSize  = 1 << 20
 )
 
 var (
-	logs   = [...]uintptr{0x3b000000, 0x3c000000, 0x3d000000}
-	logPos atomic.Uint32
+	logs    = [...]uint64{0x3b000000, 0x3c000000, 0x3d000000}
+	logPos  atomic.Uint32
+	logging bool
 )
 
 func initLog() {
 	Watchdog(15 * time.Second) // a hang from here on resets the board
+	if logging = dmaStart >= logs[len(logs)-1]+block; !logging {
+		return // no board is that small, but config.txt can make it so
+	}
 	for _, a := range logs {
-		uncached(uint64(a), uint64(a)+2<<20)
-		clear(unsafe.Slice((*byte)(unsafe.Pointer(a)), logSize))
+		uncached(a, block)
+		clear(unsafe.Slice((*byte)(unsafe.Pointer(uintptr(window+a))), logSize))
 	}
 	for _, c := range []byte("RASPI5-LOG\n") {
 		logByte(c)
@@ -36,9 +40,12 @@ func initLog() {
 
 //go:nosplit
 func logByte(c byte) {
+	if !logging {
+		return
+	}
 	if n := logPos.Add(1) - 1; n < logSize {
 		for _, a := range logs {
-			*(*byte)(unsafe.Pointer(a + uintptr(n))) = c
+			*(*byte)(unsafe.Pointer(uintptr(window+a) + uintptr(n))) = c
 		}
 	}
 }

@@ -44,6 +44,7 @@ func newPort(n, irq int) *port {
 		irq:   board.SPI(irq),
 		clock: setClock,
 		clean: func(b []uint8) { board.CPU.CleanDataCache(uint(uintptr(unsafe.Pointer(&b[0]))), len(b)) },
+		addr:  board.Address,
 	}
 }
 

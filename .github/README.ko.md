@@ -54,7 +54,7 @@ go run ./cmd/raspi5 run ./examples/hello
 실행하면 이렇게 나옵니다.
 
 ```
-Hello from go1.27.5 on a Raspberry Pi 5: 4 cores at 2400 MHz, 45.5 °C
+Hello from go1.27.5 on a Raspberry Pi 5: 4 cores at 2400 MHz, 1 GB of memory, 45.5 °C
 SHA-256 on 1 cores: 294 MiB/s
 SHA-256 on 2 cores: 577 MiB/s
 SHA-256 on 4 cores: 1117 MiB/s

@@ -42,13 +42,19 @@ TEXT ·el1(SB),NOSPLIT|NOFRAME,$0
 
 	// Turn the MMU and caches on before the runtime starts: uncached, its
 	// own page table setup takes 12 ms on a Pi 5. One L1 table of 1 GiB
-	// blocks at RamStart+0x1000: the first Normal write-back, the others
-	// Device-nGnRnE and execute-never. tamago replaces it in Hwinit0.
+	// blocks at RamStart+0x1000: the first Normal write-back, those where
+	// more memory can be left to findMemory, the others Device-nGnRnE and
+	// execute-never. tamago replaces it in Hwinit0.
 	ADD	$0x1000, R1, R4
 	MOVD	$0x705, R5		// block, AF, inner shareable, MAIR attr 1
 	MOVD	R5, (R4)
 	MOVD	$0x0060000000000401, R5	// block, AF, MAIR attr 0, UXN/PXN
 	MOVD	$1, R6
+more:
+	MOVD	ZR, (R4)(R6<<3)
+	ADD	$1, R6
+	CMP	$64, R6
+	BNE	more
 map:
 	ORR	R6<<30, R5, R7
 	MOVD	R7, (R4)(R6<<3)
@@ -71,6 +77,19 @@ map:
 	MSR	R0, SCTLR_EL1
 	ISB	$15
 
+	// Go code that needs no runtime: g0 without a stack limit
+	MOVD	$(3<<20), R0		// CPACR_EL1.FPEN: FP/SIMD on
+	MSR	R0, CPACR_EL1
+	ISB	$15
+	MOVD	$runtime·g0(SB), g
+	MOVD	$·bootStack+8160(SB), R0
+	AND	$~15, R0
+	MOVD	R0, RSP
+	BL	·findMemory(SB)
+	DSB	$15
+	ISB	$15
+
+	MOVD	runtime∕goos·RamStart(SB), R1
 	MOVD	runtime∕goos·RamSize(SB), R2
 	MOVD	runtime∕goos·RamStackOffset(SB), R3
 	ADD	R2, R1, R1

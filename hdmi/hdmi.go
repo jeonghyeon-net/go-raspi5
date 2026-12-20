@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -52,6 +53,7 @@ type port struct {
 	irq   mmio.Waiter         // the pixel valve's
 	clock func(id, hz uint32) // sets a firmware clock
 	clean func(b []uint8)     // writes b from the CPU caches to memory
+	addr  func(b []uint8) (addr uint64, ok bool)
 
 	mu    sync.Mutex
 	shown *Screen // keeps the memory the scaler reads
@@ -143,15 +145,17 @@ func (p *port) screen(width, height int, name string) (*Screen, error) {
 	}
 	s := &Screen{RGBA: image.NewRGBA(image.Rect(0, 0, width, height)), port: p}
 	s.Monitor = Monitor{name, w, h, p.rate()}
-	s.back, s.next = p.buffer(len(s.Pix)), p.buffer(len(s.Pix))
+	var addr [2]uint64
+	s.back, addr[0] = p.buffer(len(s.Pix))
+	s.next, addr[1] = p.buffer(len(s.Pix))
 	// 256 words for each port, after the firmware's lists; the half not in use
 	base := 1024 + p.n*256 + ^p.w.Read(p.ch(chActive))&128
 	s.list = [2]uint32{base, base + 32}
 	for i, v := range filter {
 		p.w.Write(lists+(base+64+uint32(i))*4, v)
 	}
-	for i, b := range [][]uint8{s.back, s.next} {
-		for j, v := range p.displayList(width, height, w, h, b, base+64) {
+	for i, a := range addr {
+		for j, v := range p.displayList(width, height, w, h, a, base+64) {
 			p.w.Write(lists+(s.list[i]+uint32(j))*4, v)
 		}
 	}
@@ -165,12 +169,19 @@ func (p *port) screen(width, height int, name string) (*Screen, error) {
 	return s, nil
 }
 
-// buffer returns memory for the scaler, on cache lines of its own.
-func (p *port) buffer(n int) []uint8 {
-	b := make([]uint8, n+128)
-	b = b[-uintptr(unsafe.Pointer(&b[0]))&63:][:n:n]
-	p.clean(b)
-	return b
+// buffer returns memory for the scaler, in one piece and on cache lines of its
+// own, and its address.
+func (p *port) buffer(n int) ([]uint8, uint64) {
+	for last := []uint8(nil); ; {
+		b := make([]uint8, n+128)
+		b = b[-uintptr(unsafe.Pointer(&b[0]))&63:][:n:n]
+		if addr, ok := p.addr(b); ok {
+			p.clean(b)
+			return b, addr
+		}
+		runtime.KeepAlive(last) // the next one is elsewhere
+		last = b
+	}
 }
 
 // Show makes the picture visible, without tearing: it returns when the monitor
@@ -219,15 +230,14 @@ func (s *Screen) wait() error {
 	return errors.New("hdmi: the output has stopped")
 }
 
-// displayList has the scaler show buf, a picture of w x h pixels, as large as
-// possible on a monitor of mw x mh.
-func (p *port) displayList(w, h, mw, mh int, buf []uint8, filter uint32) []uint32 {
+// displayList has the scaler show the picture of w x h pixels at addr as large
+// as possible on a monitor of mw x mh.
+func (p *port) displayList(w, h, mw, mh int, addr uint64, filter uint32) []uint32 {
 	dw, dh := mw, h*mw/w
 	if dh > mh {
 		dw, dh = w*mh/h, mh
 	}
 	size := func(w, h int) uint32 { return uint32(h-1)<<16 | uint32(w-1) }
-	addr := uint64(uintptr(unsafe.Pointer(&buf[0])))
 
 	const opaque = 0xfff << 4
 	l := []uint32{

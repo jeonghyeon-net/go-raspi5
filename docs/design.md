@@ -80,17 +80,25 @@ device behind the same interface.
 
 ## Memory
 
-| Range                        | Use                                           |
-|------------------------------|-----------------------------------------------|
-| `0x0000_0000 - 0x0020_0000`  | firmware (TF-A, device tree)                  |
-| `0x0020_0000 - 0x3e00_0000`  | Go: page tables, text, heap, stacks           |
-| `0x3e00_0000 - 0x3f00_0000`  | DMA memory, mapped uncached, 16 MiB           |
-| above                        | VideoCore                                     |
+At start `board` asks the firmware how much memory there is, so the same image
+uses all of it on every Pi 5, from 1 to 16 GB. Go takes it piece by piece, when the
+program needs it, and collects garbage more often when it has little left.
 
-Every Pi 5, from 1 GiB up, has this memory. Neither RP1 nor the SD controllers
-snoop the CPU caches, so buffers a device reads or writes live in the uncached
-range. Drivers therefore contain no cache maintenance, the usual source of rare
-and hard to find errors.
+| Memory                        | Use                                          |
+|-------------------------------|----------------------------------------------|
+| `0x0000_0000 - 0x0020_0000`   | firmware                                     |
+| `0x0020_0000 - 0x3ec0_0000`   | Go: page tables, text, heap, stacks          |
+| `0x3ec0_0000 - 0x3fc0_0000`   | shared with devices, mapped uncached, 16 MiB |
+| `0x3fc0_0000 - 0x4000_0000`   | VideoCore                                    |
+| `0x4000_0000 -` end           | Go                                           |
+
+Go wants one range of addresses. The MMU closes the gap below 1 GiB: it shows the
+last 20 MiB of the memory there. `board/memory.go` has the details.
+
+Neither RP1 nor the SD controllers snoop the CPU caches, so buffers a device reads
+or writes live in the uncached range. Drivers therefore contain no cache
+maintenance, the usual source of rare and hard to find errors. Only `hdmi` shows
+pictures from ordinary memory.
 
 ## Cores and interrupts
 

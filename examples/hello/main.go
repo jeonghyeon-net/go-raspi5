@@ -14,8 +14,8 @@ import (
 )
 
 func main() {
-	fmt.Printf("Hello from %s on a Raspberry Pi 5: %d cores at %d MHz, %.1f °C\n",
-		runtime.Version(), runtime.GOMAXPROCS(0), board.ARMClock()/1e6, float64(board.Temperature())/1000)
+	fmt.Printf("Hello from %s on a Raspberry Pi 5: %d cores at %d MHz, %.0f GB of memory, %.1f °C\n",
+		runtime.Version(), runtime.GOMAXPROCS(0), board.ARMClock()/1e6, float64(board.Memory())/(1<<30), float64(board.Temperature())/1000)
 
 	for cores := 1; cores <= board.Cores; cores *= 2 {
 		const mib = 64

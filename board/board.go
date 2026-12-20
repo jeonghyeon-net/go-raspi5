@@ -18,18 +18,6 @@ import (
 	"github.com/jeonghyeon-net/go-raspi5/internal/mmio"
 )
 
-// The image is loaded at 0x200000 and its Go text linked at 0x210000. The
-// runtime owns the memory up to ramEnd, the DMA memory follows (dma.go).
-//
-//go:linkname ramStart runtime/goos.RamStart
-var ramStart uint = 0x200000
-
-//go:linkname ramSize runtime/goos.RamSize
-var ramSize uint = ramEnd - 0x200000
-
-//go:linkname ramStackOffset runtime/goos.RamStackOffset
-var ramStackOffset uint = 0x100
-
 const (
 	uart10 = 0x10_7d00_1000           // PL011 debug UART (9.216 MHz clock)
 	gioAON = mmio.Mem(0x10_7d51_7c00) // brcmstb always-on GPIO, bank 0
@@ -78,7 +66,7 @@ func hwinit1() {
 
 	goos.Exit = func(int32) { exit() }
 	initClock()
-	initDMA()
+	initMemory()
 	initIRQ()
 	initSMP()
 }

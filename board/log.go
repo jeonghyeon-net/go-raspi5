@@ -2,7 +2,7 @@
 
 package board
 
-const ramEnd = dmaStart
+const reserved = gib // nothing
 
 func initLog()     {}
 func logByte(byte) {}

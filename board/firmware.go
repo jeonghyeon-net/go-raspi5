@@ -19,6 +19,12 @@ var (
 func Firmware(tag uint32, req ...uint32) []uint32 {
 	mboxMu.Lock()
 	defer mboxMu.Unlock()
+	return append([]uint32(nil), property(tag, req...)...)
+}
+
+// property is Firmware without a lock, and the response is valid until the next
+// call: findMemory needs it before the runtime starts.
+func property(tag uint32, req ...uint32) []uint32 {
 	addr := (uintptr(unsafe.Pointer(&mboxMem)) + 63) &^ 63
 	b := (*[32]uint32)(unsafe.Pointer(addr))
 	n := len(req)
@@ -35,7 +41,7 @@ func Firmware(tag uint32, req ...uint32) []uint32 {
 	if b[1] != 0x80000000 {
 		return nil
 	}
-	return append([]uint32(nil), b[5:5+n]...)
+	return b[5 : 5+n]
 }
 
 // BootClock is the ARM clock (Hz) the firmware started the cores at.

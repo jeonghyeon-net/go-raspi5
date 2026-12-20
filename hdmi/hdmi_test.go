@@ -79,9 +79,11 @@ func (m *model) list(p *port) (l []uint32) {
 	}
 }
 
+func address(b []uint8) (uint64, bool) { return uint64(uintptr(unsafe.Pointer(&b[0]))), true }
+
 func newModel(version uint32) (*model, *port) {
 	m := &model{regs: map[uint32]uint32{hvsVersion: version, hotplug: 1}, edid: edid(), firmware: map[uint32]uint32{}}
-	return m, &port{w: m, irq: m, clean: func([]uint8) {}, clock: func(id, hz uint32) { m.firmware[id] = hz }}
+	return m, &port{w: m, irq: m, clean: func([]uint8) {}, addr: address, clock: func(id, hz uint32) { m.firmware[id] = hz }}
 }
 
 func TestOpen(t *testing.T) {
@@ -149,7 +151,6 @@ func TestErrors(t *testing.T) {
 
 func TestDisplayList(t *testing.T) {
 	_, p := newModel(0x54)
-	buf := make([]uint8, 4)
 	for _, tt := range []struct {
 		w, h  int
 		where uint32 // y, x
@@ -159,7 +160,7 @@ func TestDisplayList(t *testing.T) {
 		{640, 480, 240, 1079<<16 | 1439},
 		{3840, 1080, 270 << 16, 539<<16 | 1919},
 	} {
-		l := p.displayList(tt.w, tt.h, 1920, 1080, buf, 0)
+		l := p.displayList(tt.w, tt.h, 1920, 1080, 0x1_2345_6780, 0)
 		if l[1] != tt.where || l[3] != tt.size || l[4] != uint32(tt.h-1)<<16|uint32(tt.w-1) {
 			t.Errorf("%dx%d: at %#x, %#x from %#x", tt.w, tt.h, l[1], l[3], l[4])
 		}
@@ -167,7 +168,20 @@ func TestDisplayList(t *testing.T) {
 			t.Errorf("%dx%d: length %d of %d words", tt.w, tt.h, n, len(l))
 		}
 	}
-	if l := p.displayList(1920, 1080, 1920, 1080, buf, 0); l[0]>>15&1 == 0 || len(l) != 9 {
+	if l := p.displayList(1920, 1080, 1920, 1080, 0x1_2345_6780, 0); l[0]>>15&1 == 0 || len(l) != 9 {
 		t.Errorf("unscaled: %x", l)
+	}
+}
+
+// Memory in two pieces is no use.
+func TestBuffer(t *testing.T) {
+	var tried []*uint8
+	p := &port{clean: func([]uint8) {}, addr: func(b []uint8) (uint64, bool) {
+		tried = append(tried, &b[0])
+		return 0x1_0000_0040, len(tried) == 3
+	}}
+	b, addr := p.buffer(100)
+	if len(b) != 100 || addr != 0x1_0000_0040 || len(tried) != 3 || &b[0] != tried[2] || tried[0] == tried[1] || tried[1] == tried[2] {
+		t.Errorf("%d bytes, %#x, tried %v", len(b), addr, tried)
 	}
 }
