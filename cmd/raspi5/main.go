@@ -133,9 +133,11 @@ func addToRuntime(goCmd, dir string) (overlay string, err error) {
 	if err != nil {
 		return "", fmt.Errorf("finding TamaGo: %w", err)
 	}
+	// TamaGo installs itself on first use and writes about it before the answer.
+	lines := strings.Split(strings.TrimSpace(string(root)), "\n")
 	file := filepath.Join(dir, "preempt.go")
 	replace := map[string]string{
-		filepath.Join(strings.TrimSpace(string(root)), "src", "runtime", "raspi5.go"): file,
+		filepath.Join(lines[len(lines)-1], "src", "runtime", "raspi5.go"): file,
 	}
 	b, err := json.Marshal(map[string]any{"Replace": replace})
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,30 @@ func TestToolchainVersion(t *testing.T) {
 	}
 	if !strings.Contains(string(mod), "github.com/usbarmory/tamago "+tamago+"\n") {
 		t.Errorf("go.mod does not require tamago %s", tamago)
+	}
+}
+
+// The first build installs TamaGo, which writes about it to standard output.
+func TestFirstBuild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	dir := t.TempDir()
+	goCmd := filepath.Join(dir, "go")
+	script := "#!/bin/sh\necho tamago: installing...\necho /tamago\n"
+	if err := os.WriteFile(goCmd, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := addToRuntime(goCmd, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"/tamago/src/runtime/raspi5.go"`) {
+		t.Errorf("overlay: %s", b)
 	}
 }
 
