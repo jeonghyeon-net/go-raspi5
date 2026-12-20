@@ -380,7 +380,7 @@ func (fsys *FS) f_sync(fp *File) (fr fileResult) {
 	fsys.st_clust(dir, fp.obj.sclust)
 	binary.LittleEndian.PutUint32(dir[dirFileSizeOff:], uint32(fp.obj.objsize))
 	binary.LittleEndian.PutUint32(dir[dirModTimeOff:], tm)
-	binary.LittleEndian.PutUint32(dir[dirLstAccDateOff:], 0)
+	binary.LittleEndian.PutUint16(dir[dirLstAccDateOff:], 0)
 	fsys.wflag = 1
 	fr = fsys.sync()
 	fp.flag &^= faMODIFIED

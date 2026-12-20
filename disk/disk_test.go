@@ -242,6 +242,25 @@ func TestRandom(t *testing.T) {
 	})
 }
 
+// TestFarClusters has files whose first cluster needs more than 16 bits.
+func TestFarClusters(t *testing.T) {
+	each(t, func(t *testing.T, _ string, m *memory) {
+		d := open(t, m)
+		want := bytes.Repeat([]byte("far"), 1<<20)
+		if err := errors.Join(
+			d.WriteFile("fill", make([]byte, 36<<20), 0o644),
+			d.WriteFile("old", want, 0o644),
+			d.WriteFile("old", want, 0o644),
+			d.Rename("old", "new"),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := fs.ReadFile(open(t, m), "new"); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%d bytes, %v", len(got), err)
+		}
+	})
+}
+
 func TestConcurrent(t *testing.T) {
 	each(t, func(t *testing.T, _ string, m *memory) {
 		d := open(t, m)

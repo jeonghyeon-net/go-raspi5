@@ -9,6 +9,8 @@ it does not use, and with these corrections:
 - Stat returns a name as it is stored, not as it was asked for.
 - Files and directories get the time of the change.
 - A file on a FAT volume ends at 4 GiB - 1 instead of wrapping.
+- Writing to a file on a FAT32 volume no longer clears the upper half of its
+  first cluster's number, which lost files beyond cluster 65535.
 - A damaged long name entry no longer causes a panic.
 - A volume whose FAT is too small for its clusters is refused.
 
