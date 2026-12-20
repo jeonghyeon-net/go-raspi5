@@ -38,8 +38,11 @@ type model struct {
 	ap       accessPoint
 	scanID   []byte
 	echo     bool // send Ethernet frames back
-	damage   int  // messages to damage on the way to the host
-	damaged  int  // messages the host gave up
+	single   bool // refuse groups of messages
+	groups   bool
+	largest  int // group
+	damage   int // messages to damage on the way to the host
+	damaged  int // messages the host gave up
 }
 
 const passphrase = "correct horse"
@@ -188,15 +191,40 @@ func (m *model) frames(p []byte, write bool) {
 	}
 	m.in = append(m.in, p...)
 	size := int(le.Uint16(m.in))
-	if le.Uint16(m.in[2:]) != ^uint16(size) || m.in[4] != m.seq {
-		panic(fmt.Sprintf("bad header % x, want sequence %d", m.in[:headerSize], m.seq))
+	if le.Uint16(m.in[2:]) != ^uint16(size) {
+		panic(fmt.Sprintf("bad header % x", m.in[:headerSize]))
 	}
 	if len(m.in) < size {
 		return
 	}
-	channel, body := m.in[5], m.in[m.in[7]:size]
+	group := m.in[:size]
 	m.in = nil
+	if !m.groups {
+		m.message(group, 4)
+		return
+	}
+	for n, last := 1, false; !last; n++ {
+		size, pad := int(le.Uint16(group[4:]))+4, int(le.Uint16(group[10:]))
+		last = group[7] == 1
+		if own := int(le.Uint16(group)); n > 1 && (own != size || le.Uint16(group[2:]) != ^uint16(size)) {
+			panic(fmt.Sprintf("bad header % x in a group", group[:20]))
+		}
+		if last != (size+pad == len(group)) {
+			panic(fmt.Sprintf("a message of %d+%d bytes, last: %v, in the last %d of a group", size, pad, last, len(group)))
+		}
+		m.message(group[:size], 12)
+		group = group[size+pad:]
+		m.largest = max(m.largest, n)
+	}
+}
+
+// message takes a message whose second part of the header is at h.
+func (m *model) message(b []byte, h int) {
+	if b[h] != m.seq {
+		panic(fmt.Sprintf("bad header % x, want sequence %d", b[:h+8], m.seq))
+	}
 	m.seq++
+	channel, body := b[h+1], b[b[h+3]:]
 	if channel == controlChannel {
 		m.command(body)
 	} else if binary.BigEndian.Uint16(body[4+12:]) == etherEAPOL {
@@ -242,6 +270,13 @@ func (m *model) command(b []byte) {
 	switch cmd := le.Uint32(h); cmd {
 	case cmdSetVar:
 		name, value, _ := bytes.Cut(data, []byte{0})
+		if string(name) == "bus:rxglom" {
+			if m.single {
+				le.PutUint32(h[12:], 0xffffffe9) // unsupported
+			} else {
+				defer func() { m.groups = true }()
+			}
+		}
 		m.set(string(name), bytes.Clone(value))
 	case cmdGetVar:
 		name, _, _ := bytes.Cut(data, []byte{0})

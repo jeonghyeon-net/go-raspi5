@@ -267,7 +267,7 @@ func (d *Device) authenticate() {
 		if answer == nil {
 			continue
 		}
-		err := d.sendFrame(answer)
+		err := d.send(dataChannel, reserved, answer)
 		for _, k := range keys {
 			err = errors.Join(err, d.setVar("wsec_key", k))
 		}

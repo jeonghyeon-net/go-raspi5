@@ -14,11 +14,15 @@ var mac = net.HardwareAddr{2, 1, 2, 3, 4, 5}
 
 func open(t *testing.T) (*Device, *model) {
 	m := newModel()
+	return openModel(t, m), m
+}
+
+func openModel(t *testing.T, m *model) *Device {
 	d, err := start(m, Config{Firmware: make([]byte, 1000), NVRAM: []byte("a=1"), CLM: bytes.Repeat([]byte("clm"), 1000), Country: "DE"}, mac)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return d, m
+	return d
 }
 
 func TestOpen(t *testing.T) {
@@ -121,7 +125,24 @@ func TestRejoin(t *testing.T) {
 }
 
 func TestFrames(t *testing.T) {
-	d, m := open(t)
+	t.Run("groups", func(t *testing.T) {
+		m := newModel()
+		testFrames(t, m)
+		m.do(func() {
+			if m.largest < 2 || m.largest > maxGroup {
+				t.Errorf("the largest group had %d messages", m.largest)
+			}
+		})
+	})
+	t.Run("single", func(t *testing.T) {
+		m := newModel()
+		m.single = true
+		testFrames(t, m)
+	})
+}
+
+func testFrames(t *testing.T, m *model) {
+	d := openModel(t, m)
 	m.echo = true
 	frame := bytes.Repeat([]byte{0xa5}, 1514)
 	if err := d.WriteFrame(frame); err != nil || m.seq == 0 {

@@ -53,6 +53,7 @@ func start(h host, cfg Config, mac net.HardwareAddr) (*Device, error) {
 	}
 	go d.run()
 	go d.authenticate()
+	go d.transmit()
 	if err := d.setup(cfg, mac); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("wifi: %w", err)
@@ -96,12 +97,18 @@ func (d *Device) setup(cfg Config, mac net.HardwareAddr) error {
 			return err
 		}
 	}
+	// From the chip's point of view it receives groups. Not every firmware can.
+	if d.setVar("bus:rxglom", uint32(1)) == nil {
+		d.bus.Lock()
+		d.groups = true
+		d.bus.Unlock()
+	}
 	var mask [16]byte
 	for _, t := range []uint32{evSetSSID, evDeauth, evDeauthInd, evDisassoc, evDisassocInd, evLink, evScan} {
 		mask[t/8] |= 1 << (t % 8)
 	}
 	return errors.Join(
-		d.setVar("bus:txglom", uint32(0)), // one message per transfer
+		d.setVar("bus:txglom", uint32(0)), // it sends one message per transfer
 		d.setVar("event_msgs", mask),
 		d.set(cmdUp, 0),
 		d.set(cmdSetPM, 0), // no power saving: it costs speed

@@ -30,6 +30,8 @@ const (
 
 	// credits that only commands may use, so that data cannot lock them out
 	reserved = 2
+
+	maxGroup = 10 // messages in one transfer, which fit into bufferSize
 )
 
 const frameSize = 1518 + 4 // Ethernet, with a VLAN tag
@@ -52,6 +54,7 @@ type Device struct {
 	seq      uint8
 	credit   uint8
 	credited chan struct{}
+	groups   bool // the firmware takes groups of messages
 	closing  atomic.Bool
 	dead     chan struct{} // closed after err is set
 	err      error
@@ -63,6 +66,8 @@ type Device struct {
 	received chan []byte // Ethernet frames
 	free     chan []byte
 	eapol    chan []byte // frames for the supplicant
+	queue    chan []byte // frames to send
+	spare    chan []byte
 
 	operation sync.Mutex // guards scans; one Scan, Join or Leave at a time
 	scans     uint16
@@ -87,11 +92,16 @@ func newDevice(h host) *Device {
 		received: make(chan []byte, 128),
 		free:     make(chan []byte, 128),
 		eapol:    make(chan []byte, 8),
+		queue:    make(chan []byte, 4*maxGroup),
+		spare:    make(chan []byte, 4*maxGroup),
 		links:    make(chan bool, 16),
 		lost:     make(chan struct{}, 1),
 	}
 	for range cap(d.free) {
 		d.free <- make([]byte, frameSize)
+	}
+	for range cap(d.spare) {
+		d.spare <- make([]byte, 0, frameSize)
 	}
 	return d
 }
@@ -225,38 +235,116 @@ func (d *Device) dispatch(m []byte) {
 	}
 }
 
-// send sends a message made of parts, as soon as the firmware has room.
-func (d *Device) send(channel byte, reserve int8, parts ...[]byte) error {
+// send sends messages on a channel as soon as the firmware has room, several in
+// one transfer if it can take them apart.
+func (d *Device) send(channel byte, reserve int8, messages ...[]byte) error {
+	for len(messages) > 0 {
+		n, err := d.sendSome(channel, reserve, messages)
+		if err != nil {
+			return err
+		}
+		messages = messages[n:]
+	}
+	return nil
+}
+
+// sendSome sends at least the first message and returns how many it sent.
+func (d *Device) sendSome(channel byte, reserve int8, messages [][]byte) (int, error) {
 	d.bus.Lock()
 	for start := time.Now(); int8(d.credit-d.seq) <= reserve; d.bus.Lock() {
 		d.bus.Unlock()
 		select {
 		case <-d.dead:
-			return d.err
+			return 0, d.err
 		case <-d.credited:
 		case <-time.After(10 * time.Millisecond):
 			if time.Since(start) > time.Second {
-				return errTimeout
+				return 0, errTimeout
 			}
 		}
 	}
 	defer d.bus.Unlock()
-	n := headerSize
-	for _, p := range parts {
-		n += copy(d.tx[n:], p)
+	count := 1
+	if d.groups {
+		count = min(len(messages), maxGroup, int(int8(d.credit-d.seq)-reserve))
 	}
-	end := padded(n)
-	clear(d.tx[n:end])
-	binary.LittleEndian.PutUint16(d.tx, uint16(n))
-	binary.LittleEndian.PutUint16(d.tx[2:], ^uint16(n))
-	copy(d.tx[4:headerSize], []byte{d.seq, channel, 0, headerSize, 0, 0, 0, 0})
-	d.seq++
+	size := 0
+	for i, m := range messages[:count] {
+		size += d.pack(size, channel, m, i == count-1)
+	}
+	end := padded(size)
+	clear(d.tx[size:end])
+	putLength(d.tx, size) // the first one has that of the whole group
 	d.chip.transfer(frames, 0, d.tx[:end], true)
 	if err := d.chip.failed(); err != nil {
 		d.chip.abort(2, writeCountLow)
-		return errors.Join(err, d.chip.failed())
+		return 0, errors.Join(err, d.chip.failed())
 	}
-	return nil
+	return count, nil
+}
+
+// pack puts a message into d.tx and returns its length with the padding. In a
+// group the first header has 8 more bytes after the lengths: the length of this
+// message less 4, 1 for the last one, and the length of the padding.
+func (d *Device) pack(at int, channel byte, m []byte, last bool) int {
+	b, h := d.tx[at:], 4
+	if d.groups {
+		h += 8
+	}
+	n := h + copy(b[h:], []byte{d.seq, channel, 0, byte(h + 8), 0, 0, 0, 0})
+	d.seq++
+	if channel == dataChannel {
+		n += copy(b[n:], []byte{2 << 4, 0, 0, 0})
+	}
+	n += copy(b[n:], m)
+	pad := 0
+	if !last {
+		pad = -n & 3
+	} else if at > 0 {
+		pad = padded(at+n) - at - n
+	}
+	clear(b[n : n+pad])
+	putLength(b, n)
+	if d.groups {
+		binary.LittleEndian.PutUint32(b[4:], uint32(n-4))
+		if last {
+			b[7] = 1
+		}
+		binary.LittleEndian.PutUint32(b[8:], uint32(pad)<<16)
+	}
+	return n + pad
+}
+
+// putLength starts a header with the length and its complement.
+func putLength(b []byte, n int) {
+	binary.LittleEndian.PutUint16(b, uint16(n))
+	binary.LittleEndian.PutUint16(b[2:], ^uint16(n))
+}
+
+// transmit sends the frames of WriteFrame, together those that came while the
+// bus was busy.
+func (d *Device) transmit() {
+	group := make([][]byte, 0, maxGroup)
+	for {
+		select {
+		case <-d.dead:
+			return
+		case f := <-d.queue:
+			group = append(group[:0], f)
+		}
+		for more := true; more && len(group) < maxGroup; {
+			select {
+			case f := <-d.queue:
+				group = append(group, f)
+			default:
+				more = false
+			}
+		}
+		d.send(dataChannel, reserved, group...) // a lost frame is for TCP to notice
+		for _, f := range group {
+			d.spare <- f[:0]
+		}
+	}
 }
 
 // Commands to the firmware. Most settings are variables with a name.
@@ -271,6 +359,8 @@ const (
 	cmdGetVar       = 262
 	cmdSetVar       = 263
 )
+
+const commandSize = 16 // of the header: command, length, flags and id, status
 
 // firmwareError is the reason why the firmware refused a command.
 type firmwareError int32
@@ -293,7 +383,7 @@ func (d *Device) command(cmd uint32, set bool, data []byte) ([]byte, error) {
 	le := binary.LittleEndian
 	h := le.AppendUint32(le.AppendUint32(nil, cmd), uint32(len(data)))
 	h = le.AppendUint32(le.AppendUint32(h, flags), 0)
-	if err := d.send(controlChannel, 0, h, data); err != nil {
+	if err := d.send(controlChannel, 0, append(h, data...)); err != nil {
 		return nil, err
 	}
 	timeout := time.After(3 * time.Second)
@@ -304,13 +394,13 @@ func (d *Device) command(cmd uint32, set bool, data []byte) ([]byte, error) {
 		case <-timeout:
 			return nil, errTimeout
 		case r := <-d.replies:
-			if len(r) < len(h) || le.Uint16(r[10:]) != d.id {
+			if len(r) < commandSize || le.Uint16(r[10:]) != d.id {
 				continue
 			}
 			if status := int32(le.Uint32(r[12:])); status != 0 {
 				return nil, firmwareError(status)
 			}
-			return r[len(h):], nil
+			return r[commandSize:], nil
 		}
 	}
 }
@@ -361,7 +451,7 @@ func (d *Device) ReadFrame(buf []byte) (int, error) {
 	}
 }
 
-// WriteFrame sends an Ethernet frame. Without a link it is lost.
+// WriteFrame sends an Ethernet frame, soon. Without a link it is lost.
 func (d *Device) WriteFrame(frame []byte) error {
 	if !d.up.Load() {
 		return nil
@@ -369,14 +459,13 @@ func (d *Device) WriteFrame(frame []byte) error {
 	if len(frame) > frameSize {
 		return fmt.Errorf("wifi: frame of %d bytes", len(frame))
 	}
-	if err := d.sendFrame(frame); err != nil {
-		return fmt.Errorf("wifi: %w", err)
+	select {
+	case b := <-d.spare:
+		d.queue <- append(b, frame...) // as many fit as there are
+		return nil
+	case <-d.dead:
+		return fmt.Errorf("wifi: %w", d.err)
 	}
-	return nil
-}
-
-func (d *Device) sendFrame(frame []byte) error {
-	return d.send(dataChannel, reserved, []byte{2 << 4, 0, 0, 0}, frame)
 }
 
 // Link returns the channel that receives true when the chip has joined a
