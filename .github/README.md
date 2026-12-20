@@ -119,7 +119,7 @@ Every example passes in the emulator. On a real Raspberry Pi 5 (8 GB, revision 1
 - USB devices. Both controllers run, but nothing was plugged in.
 - Ethernet over a cable. The port reached 900 Mbit/s through its own loopback.
 - HDMI on a monitor. The picture was read back inside the chip and compared pixel by pixel.
-- Joining a Wi-Fi network, and Bluetooth connections of both kinds, LE and Classic. Scanning works with all of them.
+- Playing to Bluetooth headphones. Bluetooth LE connections and receiving sound from a computer work.
 - Writing to the SD card, and with it `kv`. The card was only read.
 - Messages on the debug UART, and starting from a newly made SD card. Programs were started from the card of an existing Linux system.
 - Older boards with the C1 version of the processor.
