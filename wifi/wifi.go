@@ -46,10 +46,20 @@ var (
 )
 
 // start brings the chip up. The MAC address replaces the one in the NVRAM.
-func start(h host, cfg Config, mac net.HardwareAddr) (*Device, error) {
-	d := newDevice(h)
-	if err := d.chip.boot(cfg.Firmware, packNVRAM(cfg.NVRAM)); err != nil {
-		return nil, fmt.Errorf("wifi: %w", err)
+func start(h host, restart func() error, cfg Config, mac net.HardwareAddr) (*Device, error) {
+	var d *Device
+	for try := 1; ; try++ { // very rarely, the chip does not answer at first
+		d = newDevice(h)
+		err := restart()
+		if err == nil {
+			err = d.chip.boot(cfg.Firmware, packNVRAM(cfg.NVRAM))
+		}
+		if err == nil {
+			break
+		}
+		if try == 2 {
+			return nil, fmt.Errorf("wifi: %w", err)
+		}
 	}
 	go d.run()
 	go d.authenticate()

@@ -3,6 +3,7 @@ package wifi
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -43,6 +44,8 @@ type model struct {
 	largest  int // group
 	damage   int // messages to damage on the way to the host
 	damaged  int // messages the host gave up
+	silent   int // starts at which the chip does not answer
+	starts   int
 }
 
 const passphrase = "correct horse"
@@ -59,6 +62,11 @@ func newModel() *model {
 		vars:      map[string][]byte{"ver": []byte("wl0: test\n\x00"), "clmload_status": make([]byte, 4)},
 		security:  WPA2,
 	}
+}
+
+func (m *model) restart() error {
+	m.starts++
+	return nil
 }
 
 func (m *model) SetClock(int) error       { return nil }
@@ -80,6 +88,9 @@ func (m *model) Command(index int, arg uint32, _ sdhci.Response) (r [4]uint32, e
 	defer m.mu.Unlock()
 	switch index {
 	case 5:
+		if 0 < m.starts && m.starts <= m.silent {
+			return r, errors.New("no answer")
+		}
 		r[0] = 0xa1ffff00 // ready, two functions, can do 1.8 V
 	case 3:
 		r[0] = 1 << 16

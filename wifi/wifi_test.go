@@ -18,7 +18,7 @@ func open(t *testing.T) (*Device, *model) {
 }
 
 func openModel(t *testing.T, m *model) *Device {
-	d, err := start(m, Config{Firmware: make([]byte, 1000), NVRAM: []byte("a=1"), CLM: bytes.Repeat([]byte("clm"), 1000), Country: "DE"}, mac)
+	d, err := start(m, m.restart, Config{Firmware: make([]byte, 1000), NVRAM: []byte("a=1"), CLM: bytes.Repeat([]byte("clm"), 1000), Country: "DE"}, mac)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,4 +206,19 @@ func TestClose(t *testing.T) {
 			t.Error("joined with a closed device")
 		}
 	})
+}
+
+func TestSilentChip(t *testing.T) {
+	cfg := Config{Firmware: make([]byte, 1000), NVRAM: []byte("a=1"), CLM: []byte("clm")}
+	for silent := range 3 {
+		m := newModel()
+		m.silent = silent
+		d, err := start(m, m.restart, cfg, net.HardwareAddr{2, 0, 0, 0, 0, 1})
+		if ok := silent < 2; (err == nil) != ok || m.starts != min(silent+1, 2) {
+			t.Errorf("silent at %d starts: %d starts, %v", silent, m.starts, err)
+		}
+		if d != nil {
+			d.Close()
+		}
+	}
 }

@@ -31,20 +31,20 @@ func Open(cfg Config) (*Device, error) {
 	if mac == nil {
 		return nil, errors.New("wifi: no MAC address")
 	}
-	connectPins()
-	mmio.Clear(gpio, 4, power) // off
-	mmio.Clear(gpio, 8, power) // an output
-	time.Sleep(20 * time.Millisecond)
-	mmio.Set(gpio, 4, power)
-	time.Sleep(150 * time.Millisecond)
 	h, err := controller()
 	if err != nil {
 		return nil, fmt.Errorf("wifi: %w", err)
 	}
-	if err := h.Reset(); err != nil {
-		return nil, fmt.Errorf("wifi: %w", err)
+	connectPins()
+	restart := func() error {
+		mmio.Clear(gpio, 4, power) // off
+		mmio.Clear(gpio, 8, power) // an output
+		time.Sleep(20 * time.Millisecond)
+		mmio.Set(gpio, 4, power)
+		time.Sleep(150 * time.Millisecond)
+		return h.Reset()
 	}
-	return start(h, cfg, nextMAC(mac))
+	return start(h, restart, cfg, nextMAC(mac))
 }
 
 var controller = sync.OnceValues(func() (*sdhci.Host, error) {
