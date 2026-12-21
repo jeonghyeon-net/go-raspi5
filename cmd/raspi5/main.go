@@ -1,9 +1,9 @@
 // Command raspi5 builds Go programs for the bare Raspberry Pi 5 and runs them
 // in the qemu-raspi5 emulator.
 //
-//	raspi5 build [-o dir] [-tags list] [package]
-//	raspi5 run   [-o dir] [-tags list] [package] [qemu option ...]
-//	raspi5 try   [-o dir] [-tags list] [-ssh command] host [package]
+//	raspi5 build [-o dir] [-tags list] [-ldflags flags] [package]
+//	raspi5 run   [-o dir] [-tags list] [-ldflags flags] [package] [qemu option ...]
+//	raspi5 try   [-o dir] [-tags list] [-ldflags flags] [-ssh command] host [package]
 //	raspi5 firmware [-o dir] boot|wifi|bluetooth
 package main
 
@@ -29,11 +29,12 @@ var configTxt []byte
 var preempt []byte
 
 const usage = `usage:
-  raspi5 build [-o dir] [-tags list] [package]
-        build kernel_2712.img and config.txt into dir (default "out")
-  raspi5 run [-o dir] [-tags list] [package] [qemu option ...]
+  raspi5 build [-o dir] [-tags list] [-ldflags flags] [package]
+        build kernel_2712.img and config.txt into dir (default "out"); the
+        flags go to the linker after its own, for example -X main.version=1
+  raspi5 run [-o dir] [-tags list] [-ldflags flags] [package] [qemu option ...]
         build, then run in qemu-system-aarch64 from qemu-raspi5
-  raspi5 try [-o dir] [-tags list] [-ssh command] root@host [package]
+  raspi5 try [-o dir] [-tags list] [-ldflags flags] [-ssh command] root@host [package]
         build, then boot it once on a Pi that runs Linux, print what it
         wrote and return to Linux; the program has three minutes
   raspi5 firmware [-o dir] boot|wifi|bluetooth
@@ -50,6 +51,7 @@ func main() {
 	f.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	out := f.String("o", "out", "")
 	tags := f.String("tags", "", "")
+	ldflags := f.String("ldflags", "", "")
 	ssh := f.String("ssh", "ssh", "")
 	f.Parse(os.Args[2:])
 	pkg, rest, host := ".", f.Args(), ""
@@ -67,13 +69,13 @@ func main() {
 	case "firmware":
 		err = firmware(pkg, *out)
 	case "build":
-		err = build(pkg, *out, *tags)
+		err = build(pkg, *out, *tags, *ldflags)
 	case "run":
-		if err = build(pkg, *out, *tags); err == nil {
+		if err = build(pkg, *out, *tags, *ldflags); err == nil {
 			err = run(*out, rest)
 		}
 	case "try":
-		if err = build(pkg, *out, *tags+",ramlog"); err == nil {
+		if err = build(pkg, *out, *tags+",ramlog", *ldflags); err == nil {
 			err = try(*ssh, host, *out)
 		}
 	default:
@@ -86,7 +88,7 @@ func main() {
 
 // build compiles pkg with the TamaGo toolchain and lays out dir like the boot
 // partition of an SD card.
-func build(pkg, dir, tags string) error {
+func build(pkg, dir, tags, ldflags string) error {
 	goCmd, err := toolchain()
 	if err != nil {
 		return err
@@ -105,7 +107,7 @@ func build(pkg, dir, tags string) error {
 	}
 	elf := filepath.Join(dir, "app.elf")
 	c := command(goCmd, "build", "-overlay", overlay, "-tags", "linkcpuinit,"+tags, "-trimpath",
-		"-ldflags", "-T 0x210000 -R 0x1000 -s -w -checklinkname=0", "-o", elf, pkg)
+		"-ldflags", "-T 0x210000 -R 0x1000 -s -w -checklinkname=0 "+ldflags, "-o", elf, pkg)
 	c.Env = append(os.Environ(), "GOOS=tamago", "GOARCH=arm64", "GOARM64=v8.2,crypto",
 		"GOOSPKG=github.com/usbarmory/tamago")
 	if err := c.Run(); err != nil {
