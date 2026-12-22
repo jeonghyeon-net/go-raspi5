@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -176,7 +177,9 @@ func (p *port) buffer(n int) ([]uint8, uint64) {
 		b := make([]uint8, n+128)
 		b = b[-uintptr(unsafe.Pointer(&b[0]))&63:][:n:n]
 		if addr, ok := p.addr(b); ok {
-			p.clean(b)
+			for part := range slices.Chunk(b, 32<<10) {
+				p.clean(part)
+			}
 			return b, addr
 		}
 		runtime.KeepAlive(last) // the next one is elsewhere
@@ -199,19 +202,24 @@ func (s *Screen) Show() error {
 	return s.wait()
 }
 
-// flush copies the picture to back, with all cores.
+// flush copies the picture to back, with all cores. The pieces are small, as a
+// core can do nothing else in the middle of one.
 func (s *Screen) flush() {
-	const parts = 4
+	const piece = 32 << 10
+	var next atomic.Int64
 	var wg sync.WaitGroup
-	for i := range parts {
+	for range 4 {
 		wg.Go(func() {
-			n := len(s.Pix) / 64
-			from, to := n*i/parts*64, n*(i+1)/parts*64
-			if i == parts-1 {
-				to = len(s.Pix)
+			for {
+				to := int(next.Add(piece))
+				from := to - piece
+				if from >= len(s.Pix) {
+					return
+				}
+				b := s.back[from:min(to, len(s.Pix))]
+				copy(b, s.Pix[from:])
+				s.port.clean(b)
 			}
-			copy(s.back[from:to], s.Pix[from:to])
-			s.port.clean(s.back[from:to])
 		})
 	}
 	wg.Wait()

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unsafe"
@@ -183,5 +184,23 @@ func TestBuffer(t *testing.T) {
 	b, addr := p.buffer(100)
 	if len(b) != 100 || addr != 0x1_0000_0040 || len(tried) != 3 || &b[0] != tried[2] || tried[0] == tried[1] || tried[1] == tried[2] {
 		t.Errorf("%d bytes, %#x, tried %v", len(b), addr, tried)
+	}
+}
+
+// Show copies the whole picture and never keeps a core for long.
+func TestFlush(t *testing.T) {
+	var cleaned atomic.Int64
+	s := &Screen{RGBA: image.NewRGBA(image.Rect(0, 0, 1366, 768)), port: &port{clean: func(b []uint8) {
+		if len(b) > 64<<10 {
+			t.Errorf("%d KB at once", len(b)>>10)
+		}
+		cleaned.Add(int64(len(b)))
+	}}}
+	for i := range s.Pix {
+		s.Pix[i] = uint8(i % 251)
+	}
+	s.back = make([]uint8, len(s.Pix))
+	if s.flush(); !bytes.Equal(s.back, s.Pix) || cleaned.Load() != int64(len(s.Pix)) {
+		t.Errorf("cleaned %d of %d bytes, the same picture: %v", cleaned.Load(), len(s.Pix), bytes.Equal(s.back, s.Pix))
 	}
 }
