@@ -350,13 +350,17 @@ func TestAgain(t *testing.T) {
 	if err := n.Wait(time.Second); err != nil {
 		t.Fatal(err)
 	}
+	close(b.link) // says no more, and works on
+	if err := n.Wait(time.Second); err != nil {
+		t.Error(err)
+	}
 	close(b.closed)
 	if !n.until(time.Second, func() bool { return n.err != nil && !n.config.Address.IsValid() }) {
 		t.Fatal("the interface is still there")
 	}
 	server, _ := start(t, a, Config{Address: netip.MustParsePrefix("10.0.0.1/24")})
 	l := server.listen(t, 7)
-	b.closed = make(chan struct{})
+	b.closed, b.link = make(chan struct{}), make(chan bool, 1)
 	b.link <- true
 	n, err := h.start(b, good)
 	if err != nil {

@@ -213,10 +213,15 @@ func (n *Interface) receive() {
 // the device is gone.
 func (n *Interface) follow() {
 	stop := func() {}
+	link := n.dev.Link()
 	for {
-		var up bool
+		var up, ok bool
 		select {
-		case up = <-n.dev.Link():
+		case up, ok = <-link:
+			if !ok {
+				link = nil // no more changes
+				continue
+			}
 		case <-n.gone:
 			stop()
 			n.host.stack.RemoveNIC(n.gnet.NICID)
