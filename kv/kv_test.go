@@ -253,7 +253,7 @@ func TestNoRoomToCompact(t *testing.T) {
 	}
 }
 
-func openFiles(t *testing.T, dir string) (*DB, [2]*os.File) {
+func openFiles(t testing.TB, dir string) (*DB, [2]*os.File) {
 	t.Helper()
 	var f [2]*os.File
 	for i := range f {

@@ -4,9 +4,11 @@
 // index of the keys is kept in memory, the values stay in the file. When more
 // than half of the log is outdated, the live part is copied to the second
 // file, which then takes over; if there is no room for that, the log goes on
-// where it is. A change that returns an error was not made, and later ones may
-// succeed, for example when the disk is not full any more. The files can be anything that implements File,
-// such as two files of package disk or two *os.File.
+// where it is. The files can be anything that implements File, such as two files
+// of package disk or two *os.File.
+//
+// A change that returns an error was not made. Later ones may succeed, for
+// example when the disk is not full any more.
 package kv
 
 import (
@@ -146,7 +148,7 @@ func (db *DB) load() error {
 		if err != nil {
 			return fmt.Errorf("kv: %w", err)
 		}
-		if err := db.apply(payload); err != nil {
+		if err := db.apply(payload, len(payload)); err != nil {
 			return err
 		}
 	}
@@ -174,13 +176,17 @@ func readFrame(r *bufio.Reader, gen uint64) ([]byte, error) {
 	return payload, nil
 }
 
-func checksum(gen uint64, payload []byte) uint32 {
-	g := binary.LittleEndian.AppendUint64(nil, gen)
-	return crc32.Update(crc32.Checksum(g, castagnoli), castagnoli, payload)
+func checksum(gen uint64, payload ...[]byte) uint32 {
+	sum := crc32.Checksum(binary.LittleEndian.AppendUint64(nil, gen), castagnoli)
+	for _, p := range payload {
+		sum = crc32.Update(sum, castagnoli, p)
+	}
+	return sum
 }
 
-// apply updates the index with the frame at the end of the log.
-func (db *DB) apply(payload []byte) error {
+// apply updates the index with the frame at the end of the log. Its payload has
+// size bytes; the last value may be missing in payload.
+func (db *DB) apply(payload []byte, size int) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	base := db.size + frameHeader
@@ -191,7 +197,7 @@ func (db *DB) apply(payload []byte) error {
 		}
 		v, b := binary.Uvarint(payload[p+a:])
 		p += a + max(b, 0)
-		if rest := uint64(len(payload) - p); b <= 0 || k > rest || v > rest-k+1 {
+		if rest := uint64(size - p); b <= 0 || k > rest || v > rest-k+1 {
 			return ErrCorrupt
 		}
 		key := string(payload[p : p+int(k)])
@@ -206,7 +212,7 @@ func (db *DB) apply(payload []byte) error {
 			p += int(v - 1)
 		}
 	}
-	db.size = base + int64(len(payload))
+	db.size = base + int64(size)
 	return nil
 }
 
@@ -242,8 +248,8 @@ func (db *DB) Keys(prefix string) iter.Seq[string] {
 // Put stores value under key.
 func (db *DB) Put(key string, value []byte) error {
 	var b Batch
-	b.Put(key, value)
-	return db.Write(&b)
+	b.add(key, uint64(len(value))+1)
+	return db.change(b.frame, value)
 }
 
 // Delete removes key. Removing a key that does not exist is not an error.
@@ -276,18 +282,23 @@ func (b *Batch) Put(key string, value []byte) {
 func (b *Batch) Delete(key string) { b.add(key, 0) }
 
 // Write makes the changes of b, which can be used again afterwards.
-func (db *DB) Write(b *Batch) error {
+func (db *DB) Write(b *Batch) error { return db.change(b.frame, nil) }
+
+// change adds a frame to the log, which ends with last. That is not copied
+// first: it can be long.
+func (db *DB) change(frame, last []byte) error {
 	db.write.Lock()
 	defer db.write.Unlock()
-	if db.err != nil || len(b.frame) == 0 {
+	if db.err != nil || len(frame) == 0 {
 		return db.err
 	}
-	if len(b.frame)-frameHeader > math.MaxUint32 {
+	size := int64(len(frame) + len(last))
+	if size-frameHeader > math.MaxUint32 {
 		return errors.New("kv: batch too large")
 	}
-	err := db.append(b.frame)
-	if err != nil && db.err == nil && db.size-db.live > int64(len(b.frame)) && db.compact() == nil {
-		err = db.append(b.frame) // the disk may have been full
+	err := db.append(frame, last)
+	if err != nil && db.err == nil && db.size-db.live > size && db.compact() == nil {
+		err = db.append(frame, last) // the disk may have been full
 	}
 	if err == nil && db.size > max(compactSize, db.wait) && db.live < db.size/2 && db.compact() != nil {
 		db.wait = db.size + compactSize
@@ -295,11 +306,11 @@ func (db *DB) Write(b *Batch) error {
 	return err
 }
 
-func (db *DB) append(frame []byte) error {
-	err := writeFrame(db.file, db.size, db.gen, frame)
+func (db *DB) append(frame, last []byte) error {
+	err := writeFrame(db.file, db.size, db.gen, frame, last)
 	if err == nil {
 		if err = db.file.Sync(); err == nil {
-			return db.apply(frame[frameHeader:])
+			return db.apply(frame[frameHeader:], len(frame)-frameHeader+len(last))
 		}
 		err = fmt.Errorf("kv: %w", err)
 	}
@@ -316,11 +327,15 @@ func cut(f File, size int64) error {
 	return nil
 }
 
-func writeFrame(f File, off int64, gen uint64, frame []byte) error {
+func writeFrame(f File, off int64, gen uint64, frame, last []byte) error {
 	payload := frame[frameHeader:]
-	binary.LittleEndian.PutUint32(frame, uint32(len(payload)))
-	binary.LittleEndian.PutUint32(frame[4:], checksum(gen, payload))
-	if _, err := f.WriteAt(frame, off); err != nil {
+	binary.LittleEndian.PutUint32(frame, uint32(len(payload)+len(last)))
+	binary.LittleEndian.PutUint32(frame[4:], checksum(gen, payload, last))
+	_, err := f.WriteAt(frame, off)
+	if err == nil && len(last) > 0 {
+		_, err = f.WriteAt(last, off+int64(len(frame)))
+	}
+	if err != nil {
 		return fmt.Errorf("kv: %w", err)
 	}
 	return nil
@@ -365,19 +380,20 @@ func (db *DB) copyTo(next *DB) error {
 		if len(b.frame) == 0 {
 			return nil
 		}
-		if err := writeFrame(next.file, next.size, next.gen, b.frame); err != nil {
+		if err := writeFrame(next.file, next.size, next.gen, b.frame, nil); err != nil {
 			return err
 		}
-		err := next.apply(b.frame[frameHeader:])
+		err := next.apply(b.frame[frameHeader:], len(b.frame)-frameHeader)
 		b.frame = b.frame[:frameHeader]
 		return err
 	}
 	for k := range db.Keys("") {
-		v, err := db.Get(k)
-		if err != nil {
-			return err
+		v := db.index[k]
+		b.add(k, uint64(v.n)+1)
+		b.frame = slices.Grow(b.frame, v.n)[:len(b.frame)+v.n]
+		if n, err := db.file.ReadAt(b.frame[len(b.frame)-v.n:], v.off); n < v.n {
+			return fmt.Errorf("kv: %w", err)
 		}
-		b.Put(k, v)
 		if len(b.frame) > 1<<18 {
 			if err := flush(); err != nil {
 				return err
