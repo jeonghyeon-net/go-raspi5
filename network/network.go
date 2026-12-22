@@ -10,6 +10,9 @@
 // To trust the certificate authorities of the web, a program also imports
 // golang.org/x/crypto/x509roots/fallback.
 //
+// A TCP connection keeps up to 128 KB that the program has not read yet, or up to
+// 1 MB if it needs that to be fast, because the other side is far away.
+//
 // The TCP/IP stack is gVisor's, for IPv4. Start may be called for several
 // devices: connections leave through the first one whose link is up.
 package network
@@ -31,6 +34,7 @@ import (
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 // Device sends and receives Ethernet frames, without their checksum (FCS).
@@ -76,6 +80,12 @@ type host struct {
 
 func newHost() (*host, error) {
 	h := &host{stack: stack.New(gnet.DefaultStackOptions)}
+	// What a connection received waits in memory until the program reads it. The
+	// buffer grows if the program is fast and the sender far away.
+	receive := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: 128 << 10, Max: 1 << 20}
+	if err := h.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &receive); err != nil {
+		return nil, fmt.Errorf("network: %v", err)
+	}
 	lo := gnet.GVisorStack{Stack: h.stack, NICID: 2} // takes 1 itself
 	if err := lo.EnableLoopback(); err != nil {
 		return nil, fmt.Errorf("network: %w", err)

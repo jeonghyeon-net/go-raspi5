@@ -339,6 +339,34 @@ func TestNTP(t *testing.T) {
 	}
 }
 
+// A connection that the program does not read holds little memory.
+func TestUnread(t *testing.T) {
+	x, y := cable()
+	server, na := start(t, x, Config{Address: netip.MustParsePrefix("10.0.0.1/24")})
+	client, nb := start(t, y, Config{Address: netip.MustParsePrefix("10.0.0.2/24")})
+	if err := errors.Join(na.Wait(time.Second), nb.Wait(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	l := server.listen(t, 9)
+	out, err := client.dial(t.Context(), "tcp", "10.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
+	for err == nil {
+		_, err = out.Write(make([]byte, 64<<10))
+	}
+	close(y.closed) // nothing follows
+	in.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, _ := io.Copy(io.Discard, in); n < 32<<10 || n > 128<<10 {
+		t.Errorf("%d KB were waiting", n>>10)
+	}
+}
+
 func BenchmarkTCP(b *testing.B) {
 	server, client := pair(b)
 	l := server.listen(b, 9)
