@@ -22,13 +22,13 @@ import (
 // wire is one end of a cable.
 type wire struct {
 	mac     net.HardwareAddr
-	in, out chan []byte
+	in, out chan *[]byte
 	link    chan bool
 	closed  chan struct{}
 }
 
 func cable() (a, b *wire) {
-	x, y := make(chan []byte, 512), make(chan []byte, 512)
+	x, y := make(chan *[]byte, 512), make(chan *[]byte, 512)
 	a = &wire{net.HardwareAddr{2, 0, 0, 0, 0, 1}, x, y, make(chan bool, 8), make(chan struct{})}
 	b = &wire{net.HardwareAddr{2, 0, 0, 0, 0, 2}, y, x, make(chan bool, 8), make(chan struct{})}
 	a.link <- true
@@ -42,16 +42,22 @@ func (w *wire) Link() <-chan bool              { return w.link }
 func (w *wire) ReadFrame(buf []byte) (int, error) {
 	select {
 	case f := <-w.in:
-		return copy(buf, f), nil
+		defer frames.Put(f)
+		return copy(buf, *f), nil
 	case <-w.closed:
 		return 0, errors.New("unplugged")
 	}
 }
 
 func (w *wire) WriteFrame(f []byte) error {
-	w.out <- slices.Clone(f)
+	b := frames.Get().(*[]byte)
+	*b = append((*b)[:0], f...)
+	w.out <- b
 	return nil
 }
+
+// frames are reused, so that a benchmark counts only what the package allocates.
+var frames = sync.Pool{New: func() any { return new([]byte) }}
 
 func start(t testing.TB, dev Device, cfg Config) (*host, *Interface) {
 	t.Helper()

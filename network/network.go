@@ -17,6 +17,7 @@ package network
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	gnet "github.com/usbarmory/go-net"
+	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -141,13 +143,39 @@ func (h *host) start(dev Device, cfg Config) (*Interface, error) {
 	return n, nil
 }
 
-// transmit passes one frame from the stack to the device.
+// transmit passes one frame from the stack to the device. gnet has functions
+// for this and for deliver too, but they do not give the packets back, whose
+// memory the stack would use again.
 func (n *Interface) transmit([]byte) {
 	n.txMu.Lock()
 	defer n.txMu.Unlock()
-	if size, err := n.gnet.WriteOutboundPacket(n.tx[:]); err == nil && size > 0 {
-		n.dev.WriteFrame(n.tx[:size]) // a lost frame is for TCP to notice
+	p := n.gnet.Link.Read()
+	if p == nil {
+		return
 	}
+	defer p.DecRef()
+	f := append(n.tx[:0], p.EgressRoute.RemoteLinkAddress...)
+	f = append(f, n.gnet.Link.LinkAddress()...)
+	f = binary.BigEndian.AppendUint16(f, uint16(p.NetworkProtocolNumber))
+	for _, b := range p.AsSlices() {
+		f = append(f, b...)
+	}
+	n.dev.WriteFrame(f) // a lost frame is for TCP to notice
+}
+
+// deliver passes a frame from the device to the stack, which copies it.
+func (n *Interface) deliver(frame []byte) {
+	const header = gnet.EthernetMinimumSize
+	if len(frame) < header {
+		return
+	}
+	p := stack.NewPacketBuffer(stack.PacketBufferOptions{
+		ReserveHeaderBytes: header,
+		Payload:            buffer.MakeWithData(frame[header:]),
+	})
+	defer p.DecRef()
+	copy(p.LinkHeader().Push(header), frame)
+	n.gnet.Link.InjectInbound(tcpip.NetworkProtocolNumber(binary.BigEndian.Uint16(frame[header-2:])), p)
 }
 
 // receive passes the frames of the device to the stack.
@@ -160,7 +188,7 @@ func (n *Interface) receive() {
 			n.change(func() { n.err = err })
 			return
 		}
-		n.gnet.RecvInboundPacket(buf[:size])
+		n.deliver(buf[:size])
 	}
 }
 
