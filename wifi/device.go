@@ -64,7 +64,7 @@ type Device struct {
 	replies  chan []byte
 
 	received chan []byte // Ethernet frames
-	free     chan []byte
+	free     stack
 	eapol    chan []byte // frames for the supplicant
 	queue    chan []byte // frames to send
 	spare    chan []byte
@@ -80,6 +80,28 @@ type Device struct {
 	supplicant atomic.Pointer[supplicant]
 }
 
+// stack keeps free buffers. The one that was used last, which is still in the
+// CPU's caches, is the next.
+type stack struct {
+	mu   sync.Mutex
+	list [][]byte
+}
+
+func (s *stack) push(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.list = append(s.list, b)
+}
+
+func (s *stack) pop() (b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.list); n > 0 {
+		b, s.list = s.list[n-1], s.list[:n-1]
+	}
+	return b
+}
+
 func newDevice(h host) *Device {
 	d := &Device{
 		chip:     chip{host: h},
@@ -90,7 +112,6 @@ func newDevice(h host) *Device {
 		dead:     make(chan struct{}),
 		replies:  make(chan []byte, 1),
 		received: make(chan []byte, 128),
-		free:     make(chan []byte, 128),
 		turns:    turns{busy: make(chan struct{}, 1)},
 		eapol:    make(chan []byte, 8),
 		queue:    make(chan []byte, 4*maxGroup),
@@ -98,8 +119,8 @@ func newDevice(h host) *Device {
 		links:    make(chan bool, 16),
 		lost:     make(chan struct{}, 1),
 	}
-	for range cap(d.free) {
-		d.free <- make([]byte, frameSize)
+	for range cap(d.received) {
+		d.free.push(make([]byte, frameSize))
 	}
 	for range cap(d.spare) {
 		d.spare <- make([]byte, 0, frameSize)
@@ -228,10 +249,8 @@ func (d *Device) dispatch(m []byte) {
 		default:
 		}
 	default:
-		select {
-		case b := <-d.free:
+		if b := d.free.pop(); b != nil { // or else nobody reads them: lost
 			d.received <- b[:copy(b[:frameSize], m)]
-		default: // nobody reads them: lost
 		}
 	}
 }
@@ -445,7 +464,7 @@ func (d *Device) ReadFrame(buf []byte) (int, error) {
 	select {
 	case b := <-d.received:
 		n := copy(buf, b)
-		d.free <- b
+		d.free.push(b)
 		return n, nil
 	case <-d.dead:
 		return 0, fmt.Errorf("wifi: %w", d.err)
