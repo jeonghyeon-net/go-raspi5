@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -180,7 +181,11 @@ func (d *Device) Scan(ctx context.Context) ([]Network, error) {
 	return d.scan(ctx, "")
 }
 
-// scan looks for the network ssid, or for all.
+// near is the signal in dBm of an access point that is as good as any.
+const near = -65
+
+// scan looks for all networks, or only for ssid until it is near: all channels
+// take some seconds.
 func (d *Device) scan(ctx context.Context, ssid string) ([]Network, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -204,8 +209,11 @@ func (d *Device) scan(ctx context.Context, ssid string) ([]Network, error) {
 		return nil, fmt.Errorf("wifi: %w", err)
 	}
 	best := map[string]Network{} // by BSSID
+	var stopped <-chan time.Time
 	for {
 		select {
+		case <-stopped:
+			return strongest(best), nil
 		case <-ctx.Done():
 			p.Action = 3 // abort
 			d.setVar("escan", p)
@@ -222,19 +230,26 @@ func (d *Device) scan(ctx context.Context, ssid string) ([]Network, error) {
 					if old, ok := best[string(n.BSSID)]; !ok || n.RSSI > old.RSSI {
 						best[string(n.BSSID)] = n
 					}
+					if ssid != "" && n.SSID == ssid && n.RSSI >= near && stopped == nil {
+						p.Action = 3
+						d.setVar("escan", p)
+						stopped = time.After(100 * time.Millisecond) // if the chip does not confirm it
+					}
 				}
 			case 0:
-				list := make([]Network, 0, len(best))
-				for _, n := range best {
-					list = append(list, n)
-				}
-				slices.SortFunc(list, func(a, b Network) int { return cmp.Compare(b.RSSI, a.RSSI) })
-				return list, nil
+				return strongest(best), nil
 			default:
+				if stopped != nil {
+					return strongest(best), nil
+				}
 				return nil, fmt.Errorf("wifi: scan failed with status %d", e.status)
 			}
 		}
 	}
+}
+
+func strongest(found map[string]Network) []Network {
+	return slices.SortedFunc(maps.Values(found), func(a, b Network) int { return cmp.Compare(b.RSSI, a.RSSI) })
 }
 
 type credentials struct{ ssid, passphrase string }

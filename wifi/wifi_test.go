@@ -49,6 +49,22 @@ func TestScan(t *testing.T) {
 	}
 }
 
+// Join does not wait for the channels that are left when the network is near.
+func TestNear(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, m := open(t)
+		defer d.Close()
+		m.do(func() { m.slow = true })
+		start := time.Now()
+		if err := d.Join(t.Context(), "home", passphrase); err != nil {
+			t.Error(err)
+		}
+		if d := time.Since(start); d > 50*time.Millisecond {
+			t.Errorf("took %v", d)
+		}
+	})
+}
+
 func TestJoin(t *testing.T) {
 	d, m := open(t)
 	ctx := context.Background()

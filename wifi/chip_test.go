@@ -46,6 +46,7 @@ type model struct {
 	damaged  int // messages the host gave up
 	silent   int // starts at which the chip does not answer
 	starts   int
+	slow     bool // scans do not end by themselves
 	deaf     bool // scans find nothing and do not end
 }
 
@@ -315,9 +316,18 @@ func (m *model) set(name string, value []byte) {
 			return
 		}
 		m.scanID = value[6:8]
+		end := func(status uint32) {
+			m.event(evScan, status, 0, 0, append(make([]byte, 8), m.scanID[0], m.scanID[1], 0, 0))
+		}
+		if value[4] == 3 {
+			end(4)
+			return
+		}
 		m.event(evScan, 8, 0, 0, m.scanData("home", m.security))
 		m.event(evScan, 8, 0, 0, m.scanData("other", None))
-		m.event(evScan, 0, 0, 0, append(make([]byte, 8), m.scanID[0], m.scanID[1], 0, 0))
+		if !m.slow {
+			end(0)
+		}
 	}
 }
 
