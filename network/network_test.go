@@ -339,6 +339,45 @@ func TestNTP(t *testing.T) {
 	}
 }
 
+// After an error, of the configuration or of the device, Start works again.
+func TestAgain(t *testing.T) {
+	a, b := cable()
+	good := Config{Address: netip.MustParsePrefix("10.0.0.2/24"), DNS: []netip.Addr{netip.MustParseAddr("10.0.0.9")}}
+	h, n := start(t, b, good)
+	if _, err := h.start(b, Config{Address: netip.MustParsePrefix("fe80::1/64")}); err == nil {
+		t.Error("took an IPv6 address")
+	}
+	if err := n.Wait(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	close(b.closed)
+	if !n.until(time.Second, func() bool { return n.err != nil && !n.config.Address.IsValid() }) {
+		t.Fatal("the interface is still there")
+	}
+	server, _ := start(t, a, Config{Address: netip.MustParsePrefix("10.0.0.1/24")})
+	l := server.listen(t, 7)
+	b.closed = make(chan struct{})
+	b.link <- true
+	n, err := h.start(b, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Wait(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	c, err := h.dial(t.Context(), "tcp", "10.0.0.1:7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	l.Close()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.interfaces) != 1 || len(h.stack.NICInfo()) != 2 {
+		t.Errorf("%d interfaces, %d in the stack", len(h.interfaces), len(h.stack.NICInfo()))
+	}
+}
+
 // A connection that the program does not read holds little memory.
 func TestUnread(t *testing.T) {
 	x, y := cable()

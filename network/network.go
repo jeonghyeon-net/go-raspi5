@@ -14,7 +14,8 @@
 // 1 MB if it needs that to be fast, because the other side is far away.
 //
 // The TCP/IP stack is gVisor's, for IPv4. Start may be called for several
-// devices: connections leave through the first one whose link is up.
+// devices: connections leave through the first one whose link is up. When a device
+// has failed, open it again and call Start with the new one.
 package network
 
 import (
@@ -76,17 +77,18 @@ type host struct {
 
 	mu         sync.Mutex
 	interfaces []*Interface
+	last       tcpip.NICID
 }
 
 func newHost() (*host, error) {
-	h := &host{stack: stack.New(gnet.DefaultStackOptions)}
+	h := &host{stack: stack.New(gnet.DefaultStackOptions), last: 2}
 	// What a connection received waits in memory until the program reads it. The
 	// buffer grows if the program is fast and the sender far away.
 	receive := tcpip.TCPReceiveBufferSizeRangeOption{Min: tcp.MinBufferSize, Default: 128 << 10, Max: 1 << 20}
 	if err := h.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &receive); err != nil {
 		return nil, fmt.Errorf("network: %v", err)
 	}
-	lo := gnet.GVisorStack{Stack: h.stack, NICID: 2} // takes 1 itself
+	lo := gnet.GVisorStack{Stack: h.stack, NICID: h.last} // takes 1 itself
 	if err := lo.EnableLoopback(); err != nil {
 		return nil, fmt.Errorf("network: %w", err)
 	}
@@ -130,19 +132,24 @@ type Interface struct {
 	config  Config
 	err     error
 	changed chan struct{} // closed, and replaced, when one of the above changes
+
+	gone chan struct{} // closed when the device is
 }
 
 func (h *host) start(dev Device, cfg Config) (*Interface, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.last++
 	n := &Interface{
 		host:    h,
 		dev:     dev,
-		gnet:    &gnet.GVisorStack{Stack: h.stack, NICID: tcpip.NICID(len(h.interfaces) + 2)},
+		gnet:    &gnet.GVisorStack{Stack: h.stack, NICID: h.last},
 		static:  cfg,
 		changed: make(chan struct{}),
+		gone:    make(chan struct{}),
 	}
 	if err := n.gnet.Configure(dev.HardwareAddr(), cfg.Address, cfg.Gateway); err != nil {
+		h.stack.RemoveNIC(n.gnet.NICID)
 		return nil, fmt.Errorf("network: %w", err)
 	}
 	n.gnet.SetWriteNotify(n.transmit)
@@ -194,18 +201,30 @@ func (n *Interface) receive() {
 	for {
 		size, err := n.dev.ReadFrame(buf)
 		if err != nil {
-			n.host.stack.DisableNIC(n.gnet.NICID)
 			n.change(func() { n.err = err })
+			close(n.gone)
 			return
 		}
 		n.deliver(buf[:size])
 	}
 }
 
-// follow configures the interface whenever the link comes up.
+// follow configures the interface whenever the link comes up, and removes it when
+// the device is gone.
 func (n *Interface) follow() {
 	stop := func() {}
-	for up := range n.dev.Link() {
+	for {
+		var up bool
+		select {
+		case up = <-n.dev.Link():
+		case <-n.gone:
+			stop()
+			n.host.stack.RemoveNIC(n.gnet.NICID)
+			n.host.mu.Lock()
+			defer n.host.mu.Unlock()
+			n.host.interfaces = slices.DeleteFunc(n.host.interfaces, func(i *Interface) bool { return i == n })
+			return
+		}
 		stop()
 		stop = func() {}
 		n.change(func() { n.up = up })
