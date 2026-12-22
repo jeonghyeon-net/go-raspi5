@@ -27,6 +27,7 @@ import (
 
 var (
 	errOpen    = errors.New("file is open")
+	errFull    = errors.New("no space left")
 	errTooLong = errors.New("file is limited to 4 GiB on FAT")
 	errIsDir   = errors.New("is a directory")
 	errNotDir  = errors.New("not a directory")
@@ -88,6 +89,14 @@ func (d *FS) Sync() error {
 	return d.done("sync", ".", err)
 }
 
+// Space returns how many bytes are free, and how many there are for files.
+func (d *FS) Space() (free, total int64, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	free, total, err = d.fat.Space()
+	return free, total, d.error("space", ".", err)
+}
+
 // Close ends the use of the file system, after a Sync.
 func (d *FS) Close() error {
 	err := d.Sync()
@@ -98,11 +107,7 @@ func (d *FS) Close() error {
 
 // done ends a change: it brings the last writes to the device.
 func (d *FS) done(op, name string, err error) error {
-	err = errors.Join(err, d.cache.flush())
-	if s, ok := d.cache.dev.dev.(interface{ Sync() error }); ok && err == nil {
-		err = s.Sync()
-	}
-	return d.error(op, name, err)
+	return d.error(op, name, errors.Join(err, d.cache.sync()))
 }
 
 // error adds what was done to an error. An error of the device comes first,

@@ -56,17 +56,22 @@ func (p *Partition) WriteAt(b []byte, off int64) (int, error) {
 	return p.dev.(io.WriterAt).WriteAt(b, p.Start+off)
 }
 
+// Sync waits until the device has stored what was written, if it has a Sync.
+func (p *Partition) Sync() error {
+	if d, ok := p.dev.(interface{ Sync() error }); ok {
+		return d.Sync()
+	}
+	return nil
+}
+
 // Partitions lists the partitions of a device with an MBR or a GPT. A device
 // without either is one partition.
 func Partitions(dev Device) ([]*Partition, error) {
-	whole := []*Partition{{size: dev.Size(), dev: dev}}
 	mbr, err := read(dev, 0, sector)
 	if err != nil {
 		return nil, err
-	}
-	isFAT := bytes.HasPrefix(mbr[3:], []byte("EXFAT ")) || bytes.HasPrefix(mbr[54:], []byte("FAT")) || bytes.HasPrefix(mbr[82:], []byte("FAT"))
-	if mbr[510] != 0x55 || mbr[511] != 0xaa || isFAT {
-		return whole, nil
+	} else if !hasTable(mbr) {
+		return []*Partition{{size: dev.Size(), dev: dev}}, nil
 	}
 	var parts []*Partition
 	for i := range 4 {
@@ -94,6 +99,12 @@ func read(dev Device, off int64, n int) ([]byte, error) {
 		return nil, fmt.Errorf("disk: reading the partition table: %w", err)
 	}
 	return b, nil
+}
+
+// hasTable tells an MBR from the first sector of a file system.
+func hasTable(b []byte) bool {
+	isFAT := bytes.HasPrefix(b[3:], []byte("EXFAT ")) || bytes.HasPrefix(b[54:], []byte("FAT")) || bytes.HasPrefix(b[82:], []byte("FAT"))
+	return b[510] == 0x55 && b[511] == 0xaa && !isFAT
 }
 
 func entry(mbr []byte, i int) (kind byte, start, size int64) {

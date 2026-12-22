@@ -124,6 +124,9 @@ func (f *File) writeAt(p []byte, off int64) (n int, err error) {
 		err = errTooLong
 	} else if len(p) > 0 {
 		n, err = f.node.WriteAt(p, off)
+		if err == io.ErrShortWrite {
+			err = errFull
+		}
 	}
 	return n, f.fs.error("write", f.name, err)
 }

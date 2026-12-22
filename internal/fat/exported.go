@@ -155,6 +155,38 @@ func (fsys *FS) AppendLabel(dst []byte) ([]byte, error) {
 	return label, nil
 }
 
+// Space returns how many bytes files can still take, and how many there are for
+// files in all. It counts the free clusters if the volume does not tell.
+func (fsys *FS) Space() (free, total int64, err error) {
+	fsys.mu.Lock()
+	defer fsys.mu.Unlock()
+	if fsys.fstype == 0 {
+		return 0, 0, frNotEnabled
+	}
+	clusters := fsys.n_fatent - 2
+	if fsys.free_clst > clusters {
+		n, obj := uint32(0), objid{fs: fsys}
+		for c := range clusters {
+			var used uint32
+			if !fsys.isExfat() {
+				used = obj.clusterstat(c + 2)
+			} else if fr := fsys.move_window(fsys.bitbase + lba(c/8/uint32(fsys.ssize))); fr != frOK {
+				return 0, 0, fr
+			} else {
+				used = uint32(fsys.win[c/8%uint32(fsys.ssize)] >> (c % 8) & 1)
+			}
+			if used == badCluster {
+				return 0, 0, frDiskErr
+			} else if used == 0 {
+				n++
+			}
+		}
+		fsys.free_clst = n
+	}
+	size := int64(fsys.csize) * int64(fsys.ssize)
+	return int64(fsys.free_clst) * size, int64(clusters) * size, nil
+}
+
 // Dir represents an open FAT directory.
 type Dir struct {
 	dir

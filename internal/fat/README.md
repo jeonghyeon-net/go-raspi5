@@ -13,5 +13,6 @@ it does not use, and with these corrections:
   first cluster's number, which lost files beyond cluster 65535.
 - A damaged long name entry no longer causes a panic.
 - A volume whose FAT is too small for its clusters is refused.
+- FS has Space.
 
 Once the library has them, import it instead.

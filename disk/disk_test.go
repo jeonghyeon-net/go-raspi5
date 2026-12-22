@@ -359,6 +359,33 @@ func TestErrors(t *testing.T) {
 
 func errOf[T any](_ T, err error) error { return err }
 
+func TestSpace(t *testing.T) {
+	each(t, func(t *testing.T, _ string, m *memory) {
+		d := open(t, m)
+		before, total, err := d.Space()
+		if err != nil || before > total || total < 40<<20 {
+			t.Fatalf("%d of %d free, %v", before, total, err)
+		}
+		if err := d.WriteFile("file", make([]byte, 1<<20), 0); err != nil {
+			t.Fatal(err)
+		}
+		after, _, _ := d.Space()
+		again, _, err := open(t, m).Space()
+		if used := before - after; used < 1<<20 || used > 1<<20+64<<10 || again != after || err != nil {
+			t.Errorf("%d bytes used, %d free after opening again, not %d, %v", used, again, after, err)
+		}
+		if err := d.WriteFile("big", make([]byte, total), 0); !errors.Is(err, errFull) {
+			t.Error(err)
+		}
+		if free, _, err := d.Space(); free != 0 || err != nil {
+			t.Errorf("full, but %d free, %v", free, err)
+		}
+		if _, err := fs.Stat(d, "file"); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestReadOnly(t *testing.T) {
 	each(t, func(t *testing.T, _ string, m *memory) {
 		d := open(t, m)

@@ -117,6 +117,14 @@ func (c *cache) flush() error {
 	return err
 }
 
+// sync flushes, and waits until the device has stored everything.
+func (c *cache) sync() error {
+	if err := c.flush(); err != nil {
+		return err
+	}
+	return c.dev.Sync()
+}
+
 func (c *cache) check(n int, err error) (int, error) {
 	if err != nil && err != io.EOF {
 		c.err = err
