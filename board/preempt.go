@@ -34,6 +34,7 @@ func preempt(gp, pc, sp, lr uintptr, core uint64, urgent bool) uintptr
 // safePoint returns where goroutine gp, interrupted at pc, can resume after a
 // preemption, or 0 if it goes on.
 func safePoint(gp, pc, sp, lr uintptr) uintptr {
+	text.Drain()
 	return preempt(gp, pc, sp, lr, procID(), irqWaiting())
 }
 

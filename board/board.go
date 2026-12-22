@@ -15,6 +15,7 @@ import (
 
 	"github.com/usbarmory/tamago/arm64"
 
+	"github.com/jeonghyeon-net/go-raspi5/internal/console"
 	"github.com/jeonghyeon-net/go-raspi5/internal/mmio"
 )
 
@@ -31,13 +32,32 @@ func reg(addr uintptr) *uint32 { return (*uint32)(unsafe.Pointer(addr)) }
 
 func psci(fn uint64)
 
+// text waits for the debug UART, which takes 87 µs for a character: a core that
+// waited for it in the runtime's print could not be stopped for a whole line.
+// The timer interrupts of preempt.go send it.
+var text = console.Console{Put: send}
+
+//go:nosplit
+func send(c byte) bool {
+	if *reg(uart10 + 0x18)&(1<<5) != 0 { // FR.TXFF
+		return false
+	}
+	*reg(uart10) = uint32(c)
+	return true
+}
+
 //go:linkname printk runtime/goos.Printk
 //go:nosplit
 func printk(c byte) {
-	for *reg(uart10 + 0x18)&(1<<5) != 0 { // FR.TXFF
-	}
-	*reg(uart10) = uint32(c)
+	text.Write(c)
 	logByte(c)
+}
+
+// flush waits until the last character has left the UART.
+func flush() {
+	text.Flush()
+	for *reg(uart10 + 0x18)&(1<<3) != 0 { // FR.BUSY
+	}
 }
 
 func counter() uint64
@@ -85,10 +105,16 @@ func Watchdog(d time.Duration) {
 
 // PowerOff turns the board off (PSCI SYSTEM_OFF). Returning from main does
 // the same.
-func PowerOff() { psci(0x84000008) }
+func PowerOff() {
+	flush()
+	psci(0x84000008)
+}
 
 // Reboot resets the board (PSCI SYSTEM_RESET).
-func Reboot() { psci(0x84000009) }
+func Reboot() {
+	flush()
+	psci(0x84000009)
+}
 
 // ACTLED lights (true) or clears the green ACT LED: gio_aon 9, active low.
 func ACTLED(on bool) {
