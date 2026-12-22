@@ -247,10 +247,17 @@ func TestTransfer(t *testing.T) {
 func TestTune(t *testing.T) {
 	h, m := newHost(t)
 	h.SetTiming(SDR104)
+	start := time.Now()
 	if m.tunes = 40; h.Tune(19) != nil || m.Read(control2) != uint32(SDR104)<<16|tuned {
 		t.Errorf("tuning failed, control 2 is %#x", m.Read(control2))
 	}
-	if m.tunes = 100; h.Tune(19) == nil || m.Read(control2) != uint32(SDR104)<<16 {
+	if d := time.Since(start); d > 30*time.Millisecond {
+		t.Errorf("tuning took %v", d)
+	}
+	if m.tunes = 90; h.Tune(19) != nil { // 64 blocks are not enough
+		t.Error("tuning did not try again")
+	}
+	if m.tunes = 200; h.Tune(19) == nil || m.Read(control2) != uint32(SDR104)<<16 {
 		t.Errorf("endless tuning worked, control 2 is %#x", m.Read(control2))
 	}
 }

@@ -265,8 +265,15 @@ func (h *Host) Transfer(index int, arg uint32, resp Response, blockSize int, dat
 func (h *Host) Tune(index int) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.tune(index, 100*time.Microsecond) == nil {
+		return nil
+	}
+	return h.tune(index, time.Millisecond)
+}
+
+func (h *Host) tune(index int, pause time.Duration) error {
 	h.w.Write(control2, h.w.Read(control2)&^tuned|tuning)
-	for range 64 { // the BCM2712 needs 40
+	for i := range 64 {
 		h.w.Write(blocks, 1<<16|64)
 		h.w.Write(status, ^uint32(0))
 		h.w.Write(argument, 0)
@@ -274,7 +281,10 @@ func (h *Host) Tune(index int) error {
 		if !mmio.Poll(h.w, status, readReady, readReady, 150*time.Millisecond) {
 			break
 		}
-		time.Sleep(time.Millisecond) // the result comes after the block
+		if i >= 38 { // the BCM2712 needs 40, and then time for the result
+			pause = time.Millisecond
+		}
+		time.Sleep(pause)
 		if c := h.w.Read(control2); c&tuning == 0 {
 			if c&tuned == 0 {
 				break

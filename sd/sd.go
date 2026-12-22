@@ -196,7 +196,7 @@ func (c *Card) identify(fast bool) (at18 bool, err error) {
 		return false, err
 	}
 	var ocr uint32
-	for start := time.Now(); ocr>>31 == 0; time.Sleep(5 * time.Millisecond) {
+	for start := time.Now(); ocr>>31 == 0; time.Sleep(time.Millisecond) {
 		r, err := c.app(41, want, sdhci.R3)
 		if errors.Is(err, sdhci.ErrNoResponse) {
 			return false, ErrNoCard
