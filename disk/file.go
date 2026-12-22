@@ -90,7 +90,9 @@ func (f *File) readAt(p []byte, off int64) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	f.fs.cache.lend(p)
 	n, err := f.node.ReadAt(p, off)
+	f.fs.cache.settle()
 	return n, f.fs.error("read", f.name, err)
 }
 
@@ -123,10 +125,12 @@ func (f *File) writeAt(p []byte, off int64) (n int, err error) {
 	if off > f.fs.maxSize-int64(len(p)) {
 		err = errTooLong
 	} else if len(p) > 0 {
+		f.fs.cache.lend(p)
 		n, err = f.node.WriteAt(p, off)
 		if err == io.ErrShortWrite {
 			err = errFull
 		}
+		f.fs.cache.settle()
 	}
 	return n, f.fs.error("write", f.name, err)
 }

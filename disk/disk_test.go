@@ -29,6 +29,7 @@ type memory struct {
 	reads, writes int
 	readOnly      bool
 	err           error
+	bad           int64 // offset that cannot be read
 }
 
 func (m *memory) Size() int64    { return int64(len(m.data)) }
@@ -37,6 +38,8 @@ func (m *memory) ReadOnly() bool { return m.readOnly }
 func (m *memory) ReadAt(p []byte, off int64) (int, error) {
 	if m.reads++; m.err != nil {
 		return 0, m.err
+	} else if m.bad > 0 && off <= m.bad && m.bad < off+int64(len(p)) {
+		return 0, errors.New("bad sector")
 	}
 	return bytes.NewReader(m.data).ReadAt(p, off)
 }
@@ -486,6 +489,80 @@ func TestPartitions(t *testing.T) {
 	}
 	if n, err := p.ReadAt(make([]byte, 1024), 512); n != 512 || err != io.EOF {
 		t.Errorf("reading past a partition: %d, %v", n, err)
+	}
+}
+
+// Long reads and writes use the caller's memory, and no longer than allowed.
+func TestLong(t *testing.T) {
+	m := format(t, fat.FormatFAT32, 600<<20) // clusters of 4 KB
+	d := open(t, m)
+	pattern := func(seed byte, size int) []byte {
+		p := make([]byte, size)
+		for i := range p {
+			p[i] = seed + byte(i>>9) + byte(i)
+		}
+		return p
+	}
+	var files [2]*File
+	for i := range files {
+		f, err := d.Create(fmt.Sprint("file", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[i] = f
+	}
+	var want [2][]byte
+	for round, size := range []int{700, 100 << 10, 5000, 300<<10 + 1, 1 << 20, 4096, 90 << 10, 64 << 10, 3} { // in turns: in pieces on the disk
+		for i, f := range files {
+			p := pattern(byte(16*round+i), size)
+			want[i] = append(want[i], p...)
+			if _, err := f.Write(p); err != nil {
+				t.Fatal(err)
+			}
+			clear(p) // it is the caller's again
+		}
+	}
+	for i, f := range files {
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range []*FS{d, open(t, m)} {
+			if got, err := fs.ReadFile(d, f.Name()); err != nil || !bytes.Equal(got, want[i]) {
+				t.Errorf("%s is different, %v", f.Name(), err)
+			}
+			f, _ := d.Open(f.Name())
+			for _, off := range []int{1, 512, 70000, 400001} {
+				got := bytes.Repeat([]byte{0xee}, 800<<10)
+				if _, err := f.(*File).ReadAt(got[:700<<10], int64(off)); err != nil || !bytes.Equal(got[:700<<10], want[i][off:][:700<<10]) {
+					t.Errorf("at %d: different, %v", off, err)
+				} else if got[700<<10] != 0xee {
+					t.Error("wrote behind the caller's memory")
+				}
+			}
+		}
+	}
+
+	// one piece on the disk, then a sector that cannot be read
+	big := pattern(9, 2<<20)
+	if err := errors.Join(d.WriteFile("big", big, 0), d.WriteFile("bad", make([]byte, 1<<20), 0)); err != nil {
+		t.Fatal(err)
+	}
+	m.reads, m.writes = 0, 0
+	if err := d.WriteFile("big", big, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("2 MiB: %d writes, %d reads", m.writes, m.reads)
+	if m.writes > 30 {
+		t.Error("too many writes")
+	}
+	at := bytes.Index(m.data, big)
+	m.bad = int64(at + len(big))
+	if got := make([]byte, 3<<20); at < 0 {
+		t.Error("not in one piece")
+	} else if f, err := open(t, m).Open("big"); err != nil {
+		t.Error(err)
+	} else if n, err := f.Read(got); n != len(big) || err != nil || !bytes.Equal(got[:n], big) {
+		t.Errorf("%d bytes, %v", n, err)
 	}
 }
 
