@@ -138,9 +138,9 @@ tells how much: it loads the image from the card, and by default also looks for 
 keyboard for its network installation, which takes about a second
 (`NET_INSTALL_ENABLED=0` in the settings of the board's EEPROM).
 
-Drivers then mostly wait for their chip: `sd.Open` for some 50 ms, `wifi.Open` and
-`bluetooth.Open` for 200 ms each. They do not depend on each other, so a program can
-open them at the same time.
+Drivers then mostly wait for their chip: `sd.Open` for some 50 ms and as long as the
+card takes to start, `wifi.Open` and `bluetooth.Open` for 200 ms each. They do not
+depend on each other, so a program can open them at the same time.
 
 ### Real time
 
