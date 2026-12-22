@@ -3,6 +3,7 @@ package fat
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 )
 
 type Format uint8
@@ -23,7 +24,12 @@ type Formatter struct {
 }
 
 type FormatParams struct {
+	// Label is the name of a FAT32 volume, up to 11 characters.
 	Label string
+	// Align is what the data area starts at a multiple of, in blocks. 0 is 1.
+	Align int
+	// Hidden is the number of blocks before the volume, on a partitioned disk.
+	Hidden int
 	// ClusterSize is the size of a FAT cluster in blocks.
 	ClusterSize int
 	// Format selects the FAT format to use. If not specified will use FAT32.
@@ -41,9 +47,6 @@ func (f *Formatter) Format(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg Fo
 	}
 	if len(f.window) < blocksize {
 		f.window = make([]byte, blocksize)
-	}
-	if cfg.Label == "" {
-		cfg.Label = "tinygo.unnamed"
 	}
 	f.windowaddr = ^lba(0)
 	f.bd = bd
@@ -90,10 +93,10 @@ var (
 // FAT16 that claims to be FAT32.
 func (f *Formatter) formatFAT(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg FormatParams) error {
 	const (
-		szBlk    = 1   // Erase block size in sectors (data area alignment).
 		nFAT     = 2   // Number of FATs. FatFs' n_fat.
 		nRootDir = 512 // Root directory entries on FAT12/16. FatFs' n_rootdir.
 	)
+	szBlk := uint32(max(cfg.Align, 1)) // Data area alignment.
 	ss := uint32(blocksize)
 	szVol := uint32(fsSizeInBlocks)
 	szAu := uint32(cfg.ClusterSize) // Cluster size in sectors; 0 selects it below.
@@ -144,9 +147,7 @@ func (f *Formatter) formatFAT(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg
 		bFat = szRsv                      // FAT base. The volume starts at sector 0.
 		bData = bFat + szFat*nFAT + szDir // Data base.
 
-		// Align the data area to an erase block boundary. With szBlk 1 this is a
-		// no-op, and it is kept only so the arithmetic still tracks f_mkfs if the
-		// erase block size ever becomes a parameter.
+		// Align the data area to an erase block boundary.
 		n := ((bData + szBlk - 1) &^ (szBlk - 1)) - bData
 		if fsty == FormatFAT32 {
 			szRsv += n // Move the FAT.
@@ -201,6 +202,10 @@ func (f *Formatter) formatFAT(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg
 		break // The cluster configuration is valid.
 	}
 
+	label := ""
+	if fsty == FormatFAT32 && cfg.Label != "" {
+		label = fmt.Sprintf("%-11.11s", cfg.Label)
+	}
 	win := f.window[:ss]
 	zero := func() {
 		for i := range win {
@@ -230,8 +235,8 @@ func (f *Formatter) formatFAT(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg
 	win[bpbMedia] = 0xF8 // Fixed disk.
 	binary.LittleEndian.PutUint16(win[bpbSecPerTrk:], 63)
 	binary.LittleEndian.PutUint16(win[bpbNumHeads:], 255)
-	binary.LittleEndian.PutUint32(win[bpbHiddSec:], 0) // The volume is the whole drive.
-	vsn := szVol                                       // Volume serial, from the size: the image has to be deterministic.
+	binary.LittleEndian.PutUint32(win[bpbHiddSec:], uint32(cfg.Hidden))
+	vsn := szVol // Volume serial, from the size: the image has to be deterministic.
 	if fsty == FormatFAT32 {
 		binary.LittleEndian.PutUint32(win[bsVolID32:], vsn)
 		binary.LittleEndian.PutUint32(win[bpbFATSz32:], szFat)
@@ -241,6 +246,9 @@ func (f *Formatter) formatFAT(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg
 		win[bsDrvNum32] = 0x80
 		win[bsBootSig32] = 0x29
 		copy(win[bsVolLab32:], "NO NAME    FAT32   ") // Label, then the type string mount looks for.
+		if label != "" {
+			copy(win[bsVolLab32:], label)
+		}
 	} else {
 		binary.LittleEndian.PutUint32(win[bsVolID:], vsn)
 		binary.LittleEndian.PutUint16(win[bpbFATSz16:], uint16(szFat))
@@ -304,11 +312,16 @@ func (f *Formatter) formatFAT(bd BlockDevice, blocksize, fsSizeInBlocks int, cfg
 	nsect := szDir
 	if fsty == FormatFAT32 {
 		nsect = pau
+		if label != "" {
+			copy(win, label)
+			win[dirAttrOff] = amVOL
+		}
 	}
 	for ; nsect > 0; nsect-- {
 		if _, err := bd.WriteBlocks(win, int64(sect)); err != nil {
 			return err
 		}
+		zero() // Only the first sector of the root directory has a label.
 		sect++
 	}
 	return nil
