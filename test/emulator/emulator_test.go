@@ -24,6 +24,7 @@ var programs = []struct {
 }{
 	{name: "pauses", card: true, qemu: []string{"-icount", "shift=0,sleep=off"}},
 	{name: "reserve"},
+	{name: "memory", qemu: []string{"-m", "2G"}},
 }
 
 // An example prints "<name> ok" as its last line if everything worked.

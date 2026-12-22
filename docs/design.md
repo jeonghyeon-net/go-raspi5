@@ -82,7 +82,8 @@ device behind the same interface.
 
 At start `board` asks the firmware how much memory there is, so the same image
 uses all of it on every Pi 5, from 1 to 16 GB. Go takes it piece by piece, when the
-program needs it, and collects garbage more often when it has little left.
+program needs it, and collects garbage more often when it has little left. A program
+that needs more than there is ends with Go's `out of memory`.
 
 | Memory                        | Use                                          |
 |-------------------------------|----------------------------------------------|
@@ -144,6 +145,13 @@ goroutines and the scheduler in between. `board.Stops` tells how often a gorouti
 was stopped, and `board.Count` has the processor's counters of cycles, cache misses
 and TLB misses.
 
+The caches are shared all the same: the firmware does not allow programs to divide
+the L3 cache between the cores.
+
+The garbage collector counts only the cores that are left: it takes a quarter of
+their time while it works, and no more than half when memory gets short. If that is
+not enough, the program goes over its memory limit.
+
 A program that has little time should also produce little garbage at that moment.
 `debug.SetGCPercent(-1)` turns the garbage collector off until the program uses 90 %
 of the memory, or less with `debug.SetMemoryLimit`.
@@ -166,7 +174,7 @@ is an error that the program can handle.
 | Level            | What                                    | Command                 |
 |------------------|-----------------------------------------|-------------------------|
 | Logic            | device models, formats, crash recovery  | `go test ./...`         |
-| Whole system     | every example, pauses and reserved cores, in qemu-raspi5 | `go test ./test/emulator` |
+| Whole system     | every example, pauses, reserved cores and full memory, in qemu-raspi5 | `go test ./test/emulator` |
 | Real Raspberry Pi 5 | every example the attached hardware allows | by hand           |
 
 The README lists what has and has not been confirmed on a real board.

@@ -200,6 +200,23 @@ func raspi5Stopped() {
 	}
 }
 
+// raspi5Shared returns how many cores are not reserved. The garbage collector
+// takes a quarter of their time, and at most half when memory is short: counted
+// with all four, that would be the whole of the last one. It is called when a
+// collection begins, with the world stopped.
+func raspi5Shared(now int64) int {
+	n := gomaxprocs
+	for i := range raspi5Reserved {
+		if raspi5Reserved[i].g > 1 {
+			n--
+		}
+	}
+	if n = max(n, 1); n != gcCPULimiter.nprocs {
+		gcCPULimiter.resetCapacity(now, n)
+	}
+	return int(n)
+}
+
 // preemptM has a core call raspi5Preempt now, instead of at its next tick.
 func preemptM(mp *m) { raspi5Interrupt(mp.procid) }
 

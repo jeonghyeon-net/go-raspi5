@@ -40,6 +40,10 @@ var changed = []struct{ file, old, new string }{
 	{"proc.go", "\tpp.gcStopTime = nanotime()\n\tsched.stopwait--\n\tif", "\tpp.gcStopTime = nanotime()\n\tsched.stopwait--\n\traspi5Stopped()\n\tif"},
 	{"proc.go", "\t\tpp.status = _Pidle\n\t\tif runqempty(pp) {\n", "\t\tpp.status = _Pidle\n\t\tif runqempty(pp) && !raspi5Keep(pp) {\n"},
 
+	// the garbage collector's share of the cores
+	{"mgc.go", "startCycle(now, int(gomaxprocs), trigger)", "startCycle(now, raspi5Shared(now), trigger)"},
+	{"mgc.go", "endCycle(now, int(gomaxprocs))", "endCycle(now, int(gcCPULimiter.nprocs))"},
+
 	// growing the heap
 	{"mem_sbrk.go", "p = uintptr(sbrk(n))", "p = uintptr(raspi5Sbrk(n))"},
 	{"mem_sbrk.go", "r := sbrk(p + size - bloc)", "r := raspi5Sbrk(p + size - bloc)"},
