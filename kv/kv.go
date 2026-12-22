@@ -179,7 +179,9 @@ func readFrame(r *bufio.Reader, gen uint64) ([]byte, error) {
 func checksum(gen uint64, payload ...[]byte) uint32 {
 	sum := crc32.Checksum(binary.LittleEndian.AppendUint64(nil, gen), castagnoli)
 	for _, p := range payload {
-		sum = crc32.Update(sum, castagnoli, p)
+		for part := range slices.Chunk(p, 1<<16) { // a core can do nothing else during Update
+			sum = crc32.Update(sum, castagnoli, part)
+		}
 	}
 	return sum
 }
@@ -394,7 +396,7 @@ func (db *DB) copyTo(next *DB) error {
 		if n, err := db.file.ReadAt(b.frame[len(b.frame)-v.n:], v.off); n < v.n {
 			return fmt.Errorf("kv: %w", err)
 		}
-		if len(b.frame) > 1<<18 {
+		if len(b.frame) > 1<<16 {
 			if err := flush(); err != nil {
 				return err
 			}
