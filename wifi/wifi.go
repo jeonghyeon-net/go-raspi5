@@ -170,10 +170,13 @@ func (d *Device) listen() (<-chan event, func()) {
 }
 
 // Scan looks for networks on all channels, which takes a few seconds. The
-// strongest comes first.
+// strongest comes first. A Join or Leave meanwhile ends it with an error.
 func (d *Device) Scan(ctx context.Context) ([]Network, error) {
-	d.operation.Lock()
-	defer d.operation.Unlock()
+	ctx, end, err := d.turns.begin(ctx, scan)
+	if err != nil {
+		return nil, fmt.Errorf("wifi: scan: %w", err)
+	}
+	defer end()
 	return d.scan(ctx, "")
 }
 
@@ -239,7 +242,7 @@ type credentials struct{ ssid, passphrase string }
 // Join connects to a network: WPA2 with a passphrase, or open with an empty
 // one. Once joined, the chip moves between the network's access points by
 // itself, and when it loses the network it is joined again until Leave or the
-// next Join.
+// next Join. Those also end a Join that is not done yet, with an error.
 func (d *Device) Join(ctx context.Context, ssid, passphrase string) error {
 	if len(ssid) == 0 || len(ssid) > 32 {
 		return errors.New("wifi: a network name has 1 to 32 bytes")
@@ -247,8 +250,11 @@ func (d *Device) Join(ctx context.Context, ssid, passphrase string) error {
 	if n := len(passphrase); n != 0 && (n < 8 || n > 64) {
 		return errors.New("wifi: a passphrase has 8 to 63 characters, or 64 hex digits")
 	}
-	d.operation.Lock()
-	defer d.operation.Unlock()
+	ctx, end, err := d.turns.begin(ctx, change)
+	if err != nil {
+		return fmt.Errorf("wifi: join: %w", err)
+	}
+	defer end()
 	d.leave()
 	c := &credentials{ssid, passphrase}
 	if err := d.join(ctx, c); err != nil {
@@ -360,8 +366,11 @@ func (d *Device) join(ctx context.Context, c *credentials) error {
 
 // Leave disconnects from the network.
 func (d *Device) Leave() error {
-	d.operation.Lock()
-	defer d.operation.Unlock()
+	_, end, err := d.turns.begin(context.Background(), change)
+	if err != nil {
+		return nil // a newer Join or Leave decides
+	}
+	defer end()
 	if err := d.leave(); err != nil {
 		return fmt.Errorf("wifi: %w", err)
 	}
@@ -400,14 +409,19 @@ func (d *Device) keep() {
 		case <-d.lost:
 		}
 		for pause := time.Second; ; pause = min(2*pause, 30*time.Second) {
-			d.operation.Lock()
-			c := d.wanted.Load()
-			done := c == nil || d.up.Load() || d.join(context.Background(), c) == nil
-			d.operation.Unlock()
-			if done {
-				break
+			if ctx, end, err := d.turns.begin(context.Background(), rejoin); err == nil {
+				c := d.wanted.Load()
+				done := c == nil || d.up.Load() || d.join(ctx, c) == nil
+				end()
+				if done {
+					break
+				}
 			}
-			time.Sleep(pause)
+			select {
+			case <-d.dead:
+				return
+			case <-time.After(pause):
+			}
 		}
 	}
 }

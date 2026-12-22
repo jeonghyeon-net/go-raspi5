@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -122,6 +123,96 @@ func TestRejoin(t *testing.T) {
 			t.Fatal("not joined again")
 		}
 	}
+}
+
+// Join and Leave do not wait for what goes on, for up to 30 seconds.
+func TestTurns(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		begin func(d *Device, m *model) error // does not end by itself
+		then  func(d *Device) error
+	}{
+		{"scan, leave", func(d *Device, _ *model) error { _, err := d.Scan(ctx); return err }, (*Device).Leave},
+		{"scan, join", func(d *Device, _ *model) error { _, err := d.Scan(ctx); return err }, nil},
+		{"join, leave", func(d *Device, _ *model) error { return d.Join(ctx, "home", passphrase) }, (*Device).Leave},
+		{"join, join", func(d *Device, _ *model) error { return d.Join(ctx, "home", passphrase) }, nil},
+		{"lost, leave", loseLink, (*Device).Leave},
+		{"lost, join", loseLink, nil},
+		{"lost, scan", loseLink, func(d *Device) error { _, err := d.Scan(ctx); return err }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d, m := open(t)
+				defer d.Close()
+				m.do(func() { m.deaf = true })
+				ended := make(chan error, 1)
+				go func() { ended <- tt.begin(d, m) }()
+				time.Sleep(3 * time.Second)
+				m.do(func() { m.deaf = false })
+				start := time.Now()
+				up := tt.then == nil
+				if up {
+					tt.then = func(d *Device) error { return d.Join(ctx, "home", passphrase) }
+				}
+				if err := tt.then(d); err != nil {
+					t.Error(err)
+				}
+				if d := time.Since(start); d > 100*time.Millisecond {
+					t.Errorf("waited for %v", d)
+				}
+				if err := <-ended; err == nil {
+					t.Error("what was interrupted returned no error")
+				}
+				if d.up.Load() != up {
+					t.Errorf("link: %v", d.up.Load())
+				}
+			})
+		})
+	}
+}
+
+// loseLink has the device join again, in vain.
+func loseLink(d *Device, m *model) error {
+	m.do(func() { m.deaf = false })
+	if err := d.Join(context.Background(), "home", passphrase); err != nil {
+		return nil
+	}
+	m.do(func() {
+		m.deaf = true
+		m.event(evDeauthInd, 0, 1, 0, nil)
+	})
+	notify(m.interrupt)
+	return errAny
+}
+
+// Of many at once the last one counts, and nothing stays locked.
+func TestManyTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, m := open(t)
+		defer d.Close()
+		m.do(func() { m.deaf = true })
+		var all sync.WaitGroup
+		for i := range 30 {
+			all.Go(func() {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Duration(i%7)*time.Millisecond)
+				defer cancel()
+				switch i % 3 {
+				case 0:
+					d.Scan(ctx)
+				case 1:
+					d.Join(ctx, "home", passphrase)
+				case 2:
+					d.Leave()
+				}
+			})
+		}
+		all.Wait()
+		m.do(func() { m.deaf = false })
+		if err := d.Join(t.Context(), "home", passphrase); err != nil || !d.up.Load() {
+			t.Error(err)
+		}
+	})
 }
 
 func TestFrames(t *testing.T) {

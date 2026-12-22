@@ -69,13 +69,13 @@ type Device struct {
 	queue    chan []byte // frames to send
 	spare    chan []byte
 
-	operation sync.Mutex // guards scans; one Scan, Join or Leave at a time
-	scans     uint16
-	listener  atomic.Pointer[chan event]
-	up        atomic.Bool
-	links     chan bool
-	lost      chan struct{}
-	wanted    atomic.Pointer[credentials]
+	turns    turns // guards scans; one Scan, Join or Leave at a time
+	scans    uint16
+	listener atomic.Pointer[chan event]
+	up       atomic.Bool
+	links    chan bool
+	lost     chan struct{}
+	wanted   atomic.Pointer[credentials]
 
 	supplicant atomic.Pointer[supplicant]
 }
@@ -91,6 +91,7 @@ func newDevice(h host) *Device {
 		replies:  make(chan []byte, 1),
 		received: make(chan []byte, 128),
 		free:     make(chan []byte, 128),
+		turns:    turns{busy: make(chan struct{}, 1)},
 		eapol:    make(chan []byte, 8),
 		queue:    make(chan []byte, 4*maxGroup),
 		spare:    make(chan []byte, 4*maxGroup),

@@ -46,6 +46,7 @@ type model struct {
 	damaged  int // messages the host gave up
 	silent   int // starts at which the chip does not answer
 	starts   int
+	deaf     bool // scans find nothing and do not end
 }
 
 const passphrase = "correct horse"
@@ -310,6 +311,9 @@ func (m *model) set(name string, value []byte) {
 	case "clmload":
 		m.clm = append(m.clm, value[12:]...)
 	case "escan":
+		if m.deaf {
+			return
+		}
 		m.scanID = value[6:8]
 		m.event(evScan, 8, 0, 0, m.scanData("home", m.security))
 		m.event(evScan, 8, 0, 0, m.scanData("other", None))
