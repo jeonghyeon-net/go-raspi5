@@ -13,15 +13,17 @@ import (
 // and 25 writes them, 12 answers with busy, 3 without, 2 with 128 bits, and
 // 19 tunes. Other commands have no answer.
 type model struct {
-	mu    sync.Mutex
-	regs  map[uint32]uint32
-	dma   []byte // at address 0x1000
-	card  [1 << 20]byte
-	irq   bool      // the card's SDIO interrupt
-	tunes int       // tuning blocks until success
-	tuned time.Time // when the result of the last one shows
-	err   uint32
-	sent  []uint32 // command register values
+	mu         sync.Mutex
+	regs       map[uint32]uint32
+	dma        []byte // at address 0x1000
+	card       [1 << 20]byte
+	late       time.Duration // the end of transfers
+	interrupts int
+	irq        bool      // the card's SDIO interrupt
+	tunes      int       // tuning blocks until success
+	tuned      time.Time // when the result of the last one shows
+	err        uint32
+	sent       []uint32 // command register values
 }
 
 const base = 0x1000
@@ -90,7 +92,15 @@ func (m *model) command(index, v uint32) {
 	case 12:
 		st |= dataDone
 	case 18, 25:
-		st |= dataDone | m.err
+		if m.late > 0 {
+			time.AfterFunc(m.late, func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				m.regs[status] |= dataDone
+			})
+		} else {
+			st |= dataDone | m.err
+		}
 		m.copy(m.card[m.regs[argument]:], index == 18)
 	case 19:
 		st = readReady
@@ -133,6 +143,9 @@ func (m *model) Wait(time.Duration) bool {
 	for {
 		m.mu.Lock()
 		pending := m.read(status)&m.regs[signalEn] != 0
+		if pending {
+			m.interrupts++
+		}
 		m.mu.Unlock()
 		if pending {
 			return true
@@ -205,6 +218,21 @@ func TestTransfer(t *testing.T) {
 			t.Errorf("%d bytes came back different", n)
 		}
 	}
+	m.interrupts = 0
+	if _, err := h.Transfer(18, 0, R1, 64, out[:128], false); err != nil || m.interrupts != 0 {
+		t.Errorf("%d interrupts for a short transfer, %v", m.interrupts, err)
+	}
+	m.late = time.Millisecond
+	start := time.Now()
+	for _, n := range []int{128, 4096} {
+		if _, err := h.Transfer(18, 0, R1, 64, out[:n], false); err != nil {
+			t.Error(err)
+		}
+	}
+	if d := time.Since(start); d < 2*m.late || d > 500*time.Millisecond {
+		t.Errorf("waited %v for a slow card", d)
+	}
+	m.late = 0
 	m.err = 1 << 21 // checksum
 	if _, err := h.Transfer(18, 0, R1, 512, out[:512], false); err == nil {
 		t.Error("a data error was not reported")

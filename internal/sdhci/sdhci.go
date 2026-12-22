@@ -202,15 +202,13 @@ func (h *Host) DataLines() uint32 { return h.w.Read(state) >> 20 & 0xf }
 func (h *Host) Command(index int, arg uint32, resp Response) ([4]uint32, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if resp == R1b {
-		h.arm()
-		defer h.disarm()
-	}
 	if err := h.send(index, arg, uint32(resp), 0); err != nil {
 		return [4]uint32{}, err
 	}
 	r := h.response(resp)
 	if resp == R1b {
+		h.arm()
+		defer h.disarm()
 		return r, h.finish(index)
 	}
 	return r, nil
@@ -245,10 +243,12 @@ func (h *Host) Transfer(index int, arg uint32, resp Response, blockSize int, dat
 	h.w.Write(admaAddr, uint32(h.list))
 	h.w.Write(admaAddr+4, uint32(h.list>>32))
 	h.w.Write(blocks, uint32(len(data)/blockSize)<<16|uint32(blockSize))
-	h.arm()
-	defer h.disarm()
 	if err := h.send(index, arg, uint32(resp)|1<<5, mode); err != nil {
 		return [4]uint32{}, err
+	}
+	if len(data) > 256 || !h.soon() {
+		h.arm()
+		defer h.disarm()
 	}
 	r := h.response(resp)
 	if err := h.finish(index); err != nil {
@@ -321,6 +321,17 @@ func (h *Host) response(resp Response) (r [4]uint32) {
 	return r
 }
 
+// soon waits for the end of a short transfer, which takes less time than an
+// interrupt and the goroutines behind it, or returns false.
+func (h *Host) soon() bool {
+	for start := time.Now(); h.w.Read(status)&(dataDone|errorBits) == 0; {
+		if time.Since(start) > 20*time.Microsecond {
+			return false
+		}
+	}
+	return true
+}
+
 // finish waits for the end of the data or of the busy signal.
 func (h *Host) finish(index int) error {
 	for start := time.Now(); h.w.Read(status)&(dataDone|errorBits) == 0 && time.Since(start) < 5*time.Second; {
@@ -362,9 +373,10 @@ func (h *Host) WaitCard(timeout time.Duration) bool {
 	return ok
 }
 
+// arm turns on the interrupt for the end of the command that was sent last. If
+// it has ended already, the interrupt comes at once.
 func (h *Host) arm() {
 	drain(h.done)
-	h.w.Write(status, ^uint32(0))
 	h.enable(signalEn, dataDone|errorBits, true)
 }
 
