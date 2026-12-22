@@ -13,6 +13,7 @@ package kv
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -131,10 +132,11 @@ func writeHeader(f File, gen uint64) error {
 // before it was synced: it is dropped.
 func (db *DB) load() error {
 	r := bufio.NewReaderSize(io.NewSectionReader(db.file, headerSize, math.MaxInt64-headerSize), 1<<16)
+	var buf bytes.Buffer
 	for {
-		payload, err := readFrame(r, db.gen)
+		payload, err := readFrame(r, db.gen, &buf)
 		if err == errFrame {
-			if payload, err = readFrame(r, db.gen); err == nil && len(payload) > 0 {
+			if payload, err = readFrame(r, db.gen, &buf); err == nil && len(payload) > 0 {
 				return ErrCorrupt // something valid follows: not the end
 			}
 			err = io.EOF
@@ -156,7 +158,8 @@ func (db *DB) load() error {
 
 var errFrame = errors.New("kv: bad frame")
 
-func readFrame(r *bufio.Reader, gen uint64) ([]byte, error) {
+// readFrame returns the next payload, in buf.
+func readFrame(r *bufio.Reader, gen uint64, buf *bytes.Buffer) ([]byte, error) {
 	var h [frameHeader]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		if err == io.ErrUnexpectedEOF {
@@ -166,10 +169,11 @@ func readFrame(r *bufio.Reader, gen uint64) ([]byte, error) {
 	}
 	n := binary.LittleEndian.Uint32(h[:])
 	// grow as data arrives: the length of a torn frame can be anything
-	payload, err := io.ReadAll(io.LimitReader(r, int64(n)))
-	if err != nil {
+	buf.Reset()
+	if _, err := buf.ReadFrom(io.LimitReader(r, int64(n))); err != nil {
 		return nil, err
 	}
+	payload := buf.Bytes()
 	if n == 0 || len(payload) < int(n) || checksum(gen, payload) != binary.LittleEndian.Uint32(h[4:]) {
 		return nil, errFrame
 	}
