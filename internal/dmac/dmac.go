@@ -7,7 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
+	"unsafe" // also for linkname
 
 	"github.com/jeonghyeon-net/go-raspi5/internal/mmio"
 )
@@ -60,8 +60,12 @@ const items = 64
 
 // Controller is the DMA controller.
 type Controller struct {
+	// Nap, if set, lets the core sleep for a moment, or returns false if the
+	// goroutine shares its core and should wait for the interrupt.
+	Nap func() bool
+
 	w  mmio.Window
-	mu sync.Mutex
+	mu sync.Mutex // guards the channels, except what update changes
 	ch [channels]Channel
 }
 
@@ -111,9 +115,11 @@ type Channel struct {
 	busy  bool
 	ring  Ring
 	ctl   uint64
-	size  int    // items in use
-	moved uint64 // blocks
+	size  int // items in use
 	timer *time.Timer
+
+	updating atomic.Bool
+	moved    uint64 // blocks
 }
 
 // Start starts a transfer on a free channel.
@@ -165,7 +171,7 @@ func (ch *Channel) start(r Ring) {
 
 // run has the controller go on with the next block.
 func (ch *Channel) run() {
-	a := ch.addr + ch.moved%uint64(ch.size)*uint64(unsafe.Sizeof(item{}))
+	a := ch.addr + ch.update()%uint64(ch.size)*uint64(unsafe.Sizeof(item{}))
 	ch.write(chList, uint32(a))
 	ch.write(chList+4, uint32(a>>32))
 	ch.c.w.Write(enable, 0x101<<ch.n)
@@ -174,13 +180,25 @@ func (ch *Channel) run() {
 func (ch *Channel) read(off uint32) uint32 { return ch.c.w.Read(0x100 + ch.n*0x100 + off) }
 func (ch *Channel) write(off, v uint32)    { ch.c.w.Write(0x100+ch.n*0x100+off, v) }
 
-// update accounts for the blocks moved since the last call and makes their
-// items valid again.
-func (ch *Channel) update() {
+//go:linkname pin runtime.procPin
+func pin() int
+
+//go:linkname unpin runtime.procUnpin
+func unpin()
+
+// update accounts for the blocks moved since the last call, makes their items
+// valid again and returns the number of all. The goroutine keeps its core
+// meanwhile: another one never waits here for a goroutine that does not run.
+func (ch *Channel) update() uint64 {
+	pin()
+	defer unpin()
+	for !ch.updating.CompareAndSwap(false, true) {
+	}
+	defer ch.updating.Store(false)
 	for {
 		i := int(ch.moved % uint64(ch.size))
 		if atomic.LoadUint64(&ch.list[i].ctl)&valid != 0 {
-			return
+			return ch.moved
 		}
 		if ch.ring.Done != nil {
 			ch.ring.Done(i % ch.ring.Blocks)
@@ -216,18 +234,22 @@ func (c *Controller) serve() {
 }
 
 // Moved returns the number of blocks moved since Start.
-func (ch *Channel) Moved() uint64 {
-	ch.c.mu.Lock()
-	defer ch.c.mu.Unlock()
-	ch.update()
-	return ch.moved
-}
+func (ch *Channel) Moved() uint64 { return ch.update() }
 
 // Wait waits until the given number of blocks has been moved since Start, or
 // returns false after timeout. Only one goroutine may wait.
 func (ch *Channel) Wait(blocks uint64, timeout time.Duration) bool {
 	if ch.Moved() >= blocks {
 		return true
+	}
+	if ch.c.Nap != nil {
+		for start := time.Now(); ch.c.Nap(); {
+			if ch.Moved() >= blocks {
+				return true
+			} else if time.Since(start) > timeout {
+				return false
+			}
+		}
 	}
 	if ch.timer == nil {
 		ch.timer = time.NewTimer(timeout)

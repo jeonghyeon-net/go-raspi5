@@ -10,6 +10,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/jeonghyeon-net/go-raspi5/board"
 	"github.com/jeonghyeon-net/go-raspi5/i2s"
 )
 
@@ -24,6 +25,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	board.Reserve()
 	block := make([]int32, 2*frames)
 	var start time.Time
 	var work time.Duration

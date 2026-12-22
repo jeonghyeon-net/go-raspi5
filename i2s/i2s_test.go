@@ -92,6 +92,9 @@ func TestStream(t *testing.T) {
 		if r[rcr] != code || r[tcr] != code || r[ccr] != 0x10 || r[dmacr] != 0x30101 || r[cer]&r[ier]&r[irer]&r[iter]&r[rer]&r[ter] != 1 || r[rer+0x40] != 0 {
 			t.Errorf("%d bits: registers %#x", bits, r)
 		}
+		if r[rfcr] != 1 || r[tfcr] != 4 {
+			t.Errorf("DMA at FIFO levels %d and %d", r[rfcr], r[tfcr])
+		}
 		if b.in.Device != 0xa01c0 || b.out.Device != 0xa01c8 || b.in.Size != 64*8 {
 			t.Errorf("DMA %+v, %+v", b.in.Ring, b.out.Ring)
 		}

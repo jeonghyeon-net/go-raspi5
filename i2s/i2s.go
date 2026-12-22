@@ -9,6 +9,9 @@
 //		s.Write(block)
 //	}
 //
+// With blocks of less than 5 ms, call board.Reserve first: the goroutine then
+// has a core of its own, and Read and Write return as soon as they can.
+//
 // GPIO 18 is the bit clock, 19 the word clock (low for left), 20 the input
 // and 21 the output. A frame has 64 bit clocks.
 package i2s
@@ -29,7 +32,7 @@ type Config struct {
 	Rate  int  // frames a second, 8000 to 192000; default 48000
 	Bits  int  // 16, 24 or 32 bits of each sample are sent; default 32
 	Block int  // frames per block, even, 32 to 2048; default 64
-	Slave bool // the other device drives the clocks, at any rate up to 192 kHz
+	Slave bool // the other device drives the clocks, at about Rate
 }
 
 // MaxBlock is the largest Config.Block.
@@ -108,8 +111,10 @@ func open(c Config, hw hardware) (*Stream, error) {
 	w.Write(ccr, 2<<3) // 32 clocks per sample
 	w.Write(rcr, code)
 	w.Write(tcr, code)
-	w.Write(rfcr, 4-1) // of 16 frames; DMA moves 2 at a time
-	w.Write(tfcr, 16-4-1)
+	// DMA moves 2 frames at a time. The output FIFO, of 16 frames, keeps what
+	// lasts for 50 µs or more: less time for DMA, but more for the program.
+	w.Write(rfcr, 2-1)
+	w.Write(tfcr, uint32(2+2*c.Rate/48000))
 	w.Write(imr, 0x33) // no interrupts, DMA has its own
 	w.Write(rxffr, 1)
 	w.Write(txffr, 1)
@@ -185,7 +190,7 @@ func (s *Stream) Read(b []int32) error {
 
 // Write waits for room and copies b, a block like those of Read, to the
 // output. What comes in goes out two blocks later if it is read, changed and
-// written within a block's time less 20 frames.
+// written within a block's time less 8 frames (14 at 192 kHz).
 func (s *Stream) Write(b []int32) error {
 	h := &s.out
 	if len(b) != s.size {

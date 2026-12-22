@@ -179,6 +179,45 @@ func TestRing(t *testing.T) {
 	}
 }
 
+// A goroutine with a core of its own does not need the interrupt.
+func TestNap(t *testing.T) {
+	m := newModel()
+	c, _ := New(m, make(never), m.alloc)
+	in, inAt := m.alloc(2*16, 64)
+	ch, err := c.Start(Ring{Mem: inAt, Size: len(in) / 2, Blocks: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	naps := 0
+	c.Nap = func() bool {
+		if naps++; naps%10 == 0 {
+			m.move(t, ch.n)
+		}
+		return true
+	}
+	for n := uint64(1); n <= 2*items; n++ {
+		if !ch.Wait(n, time.Second) {
+			t.Fatalf("block %d does not arrive", n)
+		}
+	}
+	if naps != 10*2*items {
+		t.Errorf("%d naps", naps)
+	}
+	c.Nap = func() bool { return true }
+	if ch.Wait(1000, time.Millisecond) {
+		t.Error("Wait for a block that never comes succeeds")
+	}
+	c.Nap = func() bool { return false }
+	if ch.Wait(1000, time.Millisecond) {
+		t.Error("Wait for a block that never comes succeeds")
+	}
+}
+
+// never is an interrupt that does not come.
+type never chan struct{}
+
+func (n never) Wait(time.Duration) bool { <-n; return true }
+
 func TestChannels(t *testing.T) {
 	m := newModel()
 	c, _ := New(m, m, m.alloc)

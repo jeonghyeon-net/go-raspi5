@@ -14,5 +14,10 @@ var Open = sync.OnceValues(func() (*Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	return New(w, board.RP1Line(40), board.DMA)
+	c, err := New(w, board.RP1Line(40), board.DMA)
+	if err != nil {
+		return nil, err
+	}
+	c.Nap = board.Nap
+	return c, nil
 })
