@@ -47,9 +47,10 @@ func property(tag uint32, req ...uint32) []uint32 {
 // BootClock is the ARM clock (Hz) the firmware started the cores at.
 var BootClock uint32
 
-// ARMClock returns the ARM core clock in Hz.
+// ARMClock returns the ARM core clock in Hz, as measured: less than the highest
+// one if the firmware throttles, see Throttled.
 func ARMClock() uint32 {
-	if r := Firmware(0x30002, 3, 0); r != nil { // GET_CLOCK_RATE ARM
+	if r := Firmware(0x30047, 3, 0); r != nil { // GET_CLOCK_RATE_MEASURED ARM
 		return r[1]
 	}
 	return 0

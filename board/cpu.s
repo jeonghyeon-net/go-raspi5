@@ -5,6 +5,7 @@
 // of RAM and start the Go runtime. Built with the tamago `linkcpuinit` tag,
 // replacing arm64/init.s. Secondary cores enter at apstart (smp.go).
 
+#include "go_asm.h"
 #include "textflag.h"
 
 TEXT cpuinit(SB),NOSPLIT|NOFRAME,$0
@@ -29,6 +30,9 @@ drop:
 	WORD	$0xd51ce060		// msr cntvoff_el2, x0
 	MOVD	$0x33ff, R0		// no FP/SIMD traps to EL2
 	WORD	$0xd51c1140		// msr cptr_el2, x0
+	MRS	PMCR_EL0, R0		// EL1 has all of the event counters
+	UBFX	$11, R0, $5, R0
+	WORD	$0xd51c1120		// msr mdcr_el2, x0
 	MOVD	$0x30d00800, R0		// SCTLR_EL1 RES1 bits, MMU/caches off
 	WORD	$0xd5181000		// msr sctlr_el1, x0
 	MOVD	$0x3c5, R0		// EL1h, DAIF masked
@@ -129,6 +133,7 @@ TEXT apel1<>(SB),NOSPLIT|NOFRAME,$0
 	MOVD	R0, RSP
 	MOVD	48(R19), g
 	BL	·startTick(SB)
+	BL	·startCounters(SB)
 	MOVD	56(R19), R0
 	CALL	(R0)
 halt:
@@ -158,6 +163,47 @@ TEXT ·cpuOn(SB),NOSPLIT,$0-24
 	MOVD	t+8(FP), R3
 	WORD	$0xd4000003		// smc #0
 	MOVD	R0, ret+16(FP)
+	RET
+
+// func startCounters() has this core count the events of type Counters.
+TEXT ·startCounters(SB),NOSPLIT|NOFRAME,$0
+	MOVD	$0x08, R0		// INST_RETIRED
+	MSR	R0, PMEVTYPER0_EL0
+	MOVD	$0x24, R0		// STALL_BACKEND
+	MSR	R0, PMEVTYPER1_EL0
+	MOVD	$0x03, R0		// L1D_CACHE_REFILL
+	MSR	R0, PMEVTYPER2_EL0
+	MOVD	$0x17, R0		// L2D_CACHE_REFILL
+	MSR	R0, PMEVTYPER3_EL0
+	MOVD	$0x2a, R0		// L3D_CACHE_REFILL
+	MSR	R0, PMEVTYPER4_EL0
+	MOVD	$0x34, R0		// DTLB_WALK
+	MSR	R0, PMEVTYPER5_EL0
+	MSR	ZR, PMCCFILTR_EL0
+	MOVD	$(1<<31|0x3f), R0
+	MSR	R0, PMCNTENSET_EL0
+	MOVD	$(1<<6|7), R0		// 64-bit cycles; reset, enable
+	MSR	R0, PMCR_EL0
+	RET
+
+// func count(c *Counters)
+TEXT ·count(SB),NOSPLIT,$0-8
+	MOVD	c+0(FP), R1
+	ISB	$15
+	MRS	PMCCNTR_EL0, R0
+	MOVD	R0, Counters_Cycles(R1)
+	MRS	PMEVCNTR0_EL0, R0
+	MOVW	R0, Counters_Instructions(R1)
+	MRS	PMEVCNTR1_EL0, R0
+	MOVW	R0, Counters_Stalled(R1)
+	MRS	PMEVCNTR2_EL0, R0
+	MOVW	R0, Counters_L1(R1)
+	MRS	PMEVCNTR3_EL0, R0
+	MOVW	R0, Counters_L2(R1)
+	MRS	PMEVCNTR4_EL0, R0
+	MOVW	R0, Counters_L3(R1)
+	MRS	PMEVCNTR5_EL0, R0
+	MOVW	R0, Counters_Walks(R1)
 	RET
 
 // func mpidr() uint64
