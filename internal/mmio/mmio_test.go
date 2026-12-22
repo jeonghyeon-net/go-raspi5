@@ -1,6 +1,7 @@
 package mmio
 
 import (
+	"bytes"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,5 +46,22 @@ func TestPoll(t *testing.T) {
 	time.AfterFunc(5*time.Millisecond, func() { r.Write(0, 3) })
 	if !Poll(&r, 0, 2, 2, 5*time.Second) {
 		t.Error("bit was not seen")
+	}
+}
+
+func TestCopy(t *testing.T) {
+	src := make([]byte, 10000)
+	for i := range src {
+		src[i] = byte(i * 7 >> 3)
+	}
+	for _, size := range []int{0, 1, 4096, 4097, 9999, 10000, 12000} {
+		dst := make([]byte, size)
+		n := Copy(dst, src)
+		if want := min(size, len(src)); n != want || !bytes.Equal(dst[:n], src[:n]) {
+			t.Errorf("%d bytes copied of %d", n, want)
+		}
+		if n := Copy(src, dst[:n]); n != min(size, len(src)) {
+			t.Errorf("%d bytes copied back of %d", n, size)
+		}
 	}
 }

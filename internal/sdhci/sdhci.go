@@ -235,7 +235,7 @@ func (h *Host) Transfer(index int, arg uint32, resp Response, blockSize int, dat
 	}
 	mode := uint32(1) // DMA
 	if write {
-		copy(h.buf, data)
+		mmio.Copy(h.buf, data)
 	} else {
 		mode |= 1 << 4
 	}
@@ -255,7 +255,7 @@ func (h *Host) Transfer(index int, arg uint32, resp Response, blockSize int, dat
 		return r, err
 	}
 	if !write {
-		copy(data, h.buf)
+		mmio.Copy(data, h.buf)
 	}
 	return r, nil
 }

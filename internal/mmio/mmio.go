@@ -52,3 +52,17 @@ func Poll(w Window, off, mask, want uint32, timeout time.Duration) bool {
 	}
 	return true
 }
+
+// Copy is copy for long pieces of shared memory. The CPU does not cache it and
+// reads it slowly, and cannot give way to another goroutine within one copy.
+func Copy(dst, src []byte) (n int) {
+	for n < min(len(dst), len(src)) {
+		n += piece(dst[n:], src[n:])
+	}
+	return n
+}
+
+// A call is where the goroutine can be stopped.
+//
+//go:noinline
+func piece(dst, src []byte) int { return copy(dst, src[:min(len(src), 4<<10)]) }

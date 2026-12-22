@@ -6,6 +6,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/jeonghyeon-net/go-raspi5/internal/mmio"
 )
 
 // Type is an endpoint's way to transfer.
@@ -262,7 +264,7 @@ func (e *Endpoint) Read(p []byte) (int, error) {
 		}
 		e.rest = e.buf.b[:n]
 	}
-	n := copy(p, e.rest)
+	n := mmio.Copy(p, e.rest)
 	e.rest = e.rest[n:]
 	return n, nil
 }
@@ -282,7 +284,7 @@ func (e *Endpoint) Write(p []byte) (int, error) {
 		if err := e.grow(size); err != nil {
 			return sent, err
 		}
-		copy(e.buf.b, p[sent:sent+size])
+		mmio.Copy(e.buf.b, p[sent:sent+size])
 		n, err := e.transfer(size)
 		sent += n
 		if err != nil || sent == len(p) {
