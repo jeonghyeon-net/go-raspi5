@@ -131,6 +131,17 @@ returns, and the others wait. Drivers therefore copy shared memory in small piec
 and text for the debug UART, 87 µs for each character, waits in memory instead of
 in the runtime's `print`.
 
+### Start
+
+Most of the time from power to `main` belongs to the firmware, and `board.EntryTime`
+tells how much: it loads the image from the card, and by default also looks for a
+keyboard for its network installation, which takes about a second
+(`NET_INSTALL_ENABLED=0` in the settings of the board's EEPROM).
+
+Drivers then mostly wait for their chip: `sd.Open` for some 50 ms, `wifi.Open` and
+`bluetooth.Open` for 200 ms each. They do not depend on each other, so a program can
+open them at the same time.
+
 ### Real time
 
 `board.Reserve` gives a goroutine with deadlines, such as an audio loop, a core of
