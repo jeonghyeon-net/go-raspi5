@@ -92,6 +92,9 @@ program needs it, and collects garbage more often when it has little left.
 | `0x3fc0_0000 - 0x4000_0000`   | VideoCore                                    |
 | `0x4000_0000 -` end           | Go                                           |
 
+Large pages keep the TLB from being a bottleneck: all of it but the image's text is
+mapped in blocks of 2 MiB or 1 GiB.
+
 Go wants one range of addresses. The MMU closes the gap below 1 GiB: it shows the
 last 20 MiB of the memory there. `board/memory.go` has the details.
 
@@ -118,11 +121,39 @@ operating system's signals for that, here a timer interrupts each core. If an
 interrupt, a timer or a woken goroutine waits, a busy core gives way within a
 fraction of a millisecond instead. On a real board with more endless loops than
 cores, the program saw an input change after 0.7 ms at worst, usually in less than
-0.1 ms, and the garbage collector paused it for at most 0.5 ms. `board/preempt.go`
-has the details. The part that looks into the runtime is a file that `raspi5 build`
-adds to it with `-overlay`, so it uses names, and a version of Go that it does not
-fit stops the build. One call that stays in assembly, such as the hash of many
-megabytes, still holds its core until it returns.
+0.1 ms. `board/preempt.go` has the details.
+
+To stop all goroutines, which the garbage collector does twice in each cycle, a
+core interrupts the others and does not wait for their timers. A call that stays
+in assembly, such as `copy` of many megabytes, still holds its core until it
+returns, and the others wait. Drivers therefore copy shared memory in small pieces,
+and text for the debug UART, 87 µs for each character, waits in memory instead of
+in the runtime's `print`.
+
+### Real time
+
+`board.Reserve` gives a goroutine with deadlines, such as an audio loop, a core of
+its own. Everything else runs on the cores that are left: other goroutines, the
+garbage collector's work, interrupts. When the garbage collector stops all
+goroutines, those with a core of their own run on until all others have stopped, so
+that they lose only the time that the collector itself needs.
+
+Such goroutines wait for each other with `board.Nap` and `board.Wake`, the `WFE` and
+`SEV` instructions, and `i2s` waits like that too, without the interrupt, its
+goroutines and the scheduler in between. `board.Stops` tells how often a goroutine
+was stopped, and `board.Count` has the processor's counters of cycles, cache misses
+and TLB misses.
+
+A program that has little time should also produce little garbage at that moment.
+`debug.SetGCPercent(-1)` turns the garbage collector off until the program uses 90 %
+of the memory, or less with `debug.SetMemoryLimit`.
+
+### Changes to the Go runtime
+
+The parts that look into the runtime are files that `raspi5 build` adds to it with
+`-overlay`, and a few lines that it changes to call them. They use names, and a
+version of Go that they do not fit stops the build. `cmd/raspi5/overlay.go` has the
+list.
 
 ## Errors
 
@@ -135,7 +166,7 @@ is an error that the program can handle.
 | Level            | What                                    | Command                 |
 |------------------|-----------------------------------------|-------------------------|
 | Logic            | device models, formats, crash recovery  | `go test ./...`         |
-| Whole system     | every example, in qemu-raspi5           | `go test ./test/emulator` |
+| Whole system     | every example, pauses and reserved cores, in qemu-raspi5 | `go test ./test/emulator` |
 | Real Raspberry Pi 5 | every example the attached hardware allows | by hand           |
 
 The README lists what has and has not been confirmed on a real board.

@@ -50,11 +50,14 @@ func startM(sp, _, gp, fn unsafe.Pointer) {
 
 // idle sleeps in WFE, woken by sev (goos.Wake) or the timer event stream
 // (every ~19 µs, set in cpu.s); deadlines closer than that are spun. until is 0
-// if this core has no timer.
+// if this core has no timer, and -1 if it is reserved: then it does not count as
+// one that can take work.
 //
 //go:nosplit
 func idle(until int64) {
-	if until == 0 || until-nanotime() > 20_000 {
+	if until < 0 {
+		wfe()
+	} else if until == 0 || until-nanotime() > 20_000 {
 		atomic.AddUint32(&idling, 1)
 		wfe()
 		atomic.AddUint32(&idling, ^uint32(0))

@@ -40,6 +40,8 @@ next:
 	MOVD	R2, (R1)
 	CMP	$27, R6
 	BEQ	tick
+	CMP	$const_preemptSGI, R6
+	BEQ	kick
 	CMP	$30, R6
 	BNE	2(PC)
 	MSR	ZR, CNTP_CTL_EL0	// EL1 physical timer: off
@@ -71,7 +73,8 @@ eoi:
 tick:
 	MOVD	$TICK, R0
 	MSR	R0, CNTV_TVAL_EL0
-	MOVD	R0, 88(RSP)
+kick:
+	MOVD	R4, 88(RSP)
 	B	eoi
 done:
 	MOVD	88(RSP), R0

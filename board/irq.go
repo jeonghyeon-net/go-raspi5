@@ -21,7 +21,8 @@ const (
 	gicd   = 0x10_7fff_9000 // distributor; CPU interface at 0x10_7fff_a000
 	numIRQ = 352            // 32 SGIs/PPIs + 320 SPIs
 
-	irqSignal = arm64.IRQ_SIGNAL
+	irqSignal  = arm64.IRQ_SIGNAL
+	preemptSGI = 15 // calls safePoint, see preempt.go
 )
 
 var (
@@ -76,7 +77,7 @@ func unmask(id int) {
 }
 
 // HandleIRQ runs fn, which must not block, when interrupt id fires: an SGI
-// (0-15, see SGI), the timer of a core that called CPU.SetAlarm (30) or an SPI
+// (0-14, see SGI), the timer of a core that called CPU.SetAlarm (30) or an SPI
 // (device tree number + 32), which goes to core cpu. fn should clear the
 // source. Firings before fn runs are handled by one call.
 func HandleIRQ(id, cpu int, fn func()) {
@@ -87,7 +88,7 @@ func HandleIRQ(id, cpu int, fn func()) {
 	unmask(id)
 }
 
-// SGI sends software interrupt id (0-15) to core cpu.
+// SGI sends software interrupt id (0-14) to core cpu.
 func SGI(cpu, id int) { *reg(gicd + 0xf00) = 1<<(16+cpu) | uint32(id) }
 
 // Interrupts returns how many interrupts core cpu has taken.

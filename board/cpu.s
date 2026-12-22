@@ -128,10 +128,10 @@ TEXT apel1<>(SB),NOSPLIT|NOFRAME,$0
 	MOVD	32(R19), R0
 	MSR	R0, SCTLR_EL1
 	ISB	$15
-	BL	·cpuirq(SB)
 	MOVD	40(R19), R0
 	MOVD	R0, RSP
 	MOVD	48(R19), g
+	BL	·cpuirq(SB)		// from here on safePoint may run
 	BL	·startTick(SB)
 	BL	·startCounters(SB)
 	MOVD	56(R19), R0

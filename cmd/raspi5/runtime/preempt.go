@@ -31,11 +31,13 @@ var raspi5Running [4]struct {
 
 // raspi5Preempt returns where goroutine gp, interrupted at pc, can resume after
 // a preemption, or 0 if it goes on. It runs on the stack of gsignal. urgent
-// tells that an interrupt waits to be handled.
+// tells that an interrupt waits to be handled. The goroutine of a reserved core
+// only gives way if the runtime asks for it, any other one there does at once.
 //
 //go:linkname raspi5Preempt
 //go:nowritebarrierrec
 func raspi5Preempt(gp *g, pc, sp, lr uintptr, core uint64, urgent bool) uintptr {
+	defer gp.m.preemptGen.Add(1)
 	curg, pp := gp.m.curg, gp.m.p.ptr()
 	if curg == nil || pp == nil {
 		return 0 // the scheduler
@@ -44,7 +46,9 @@ func raspi5Preempt(gp *g, pc, sp, lr uintptr, core uint64, urgent bool) uintptr 
 	if id := uintptr(unsafe.Pointer(pp)); r.p != id || r.schedtick != pp.schedtick {
 		r.p, r.schedtick, r.since = id, pp.schedtick, now
 	}
-	if ran := now - r.since; !curg.preempt && ran < raspi5MaxRun {
+	if home := raspi5Home(curg); home == int(core) && !curg.preempt {
+		return 0
+	} else if ran := now - r.since; !curg.preempt && ran < raspi5MaxRun && home < 0 && raspi5Reserved[core].g < 2 {
 		// Goroutines that gave way wait in a queue of all cores, those that
 		// were woken on this core in its own.
 		when := pp.timers.wakeTime()

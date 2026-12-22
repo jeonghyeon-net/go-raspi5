@@ -9,7 +9,8 @@ import (
 
 // Preemption. Go stops goroutines that run for long, also in loops without
 // function calls, with a Unix signal. Here a timer interrupts each core every
-// 250 µs (irq.s), and safePoint decides. If the goroutine should give way and
+// 250 µs (irq.s), or the runtime does with a software interrupt when it is in a
+// hurry, and safePoint decides. If the goroutine should give way and
 // is at a point where the runtime allows it, the handler makes it call
 // runtime.asyncPreempt, like the runtime's own signal handler does. Elsewhere,
 // such as in assembly, it is asked to do so at its next function call.

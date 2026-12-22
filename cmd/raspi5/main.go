@@ -9,24 +9,18 @@ package main
 
 import (
 	_ "embed"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 )
 
 const tamago = "v1.27.5" // the version in go.mod
 
 //go:embed config.txt
 var configTxt []byte
-
-//go:embed runtime/preempt.go
-var preempt []byte
 
 const usage = `usage:
   raspi5 build [-o dir] [-tags list] [-ldflags flags] [package]
@@ -101,7 +95,7 @@ func build(pkg, dir, tags, ldflags string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	overlay, err := addToRuntime(goCmd, tmp)
+	overlay, err := changeRuntime(goCmd, tmp)
 	if err != nil {
 		return err
 	}
@@ -124,29 +118,6 @@ func build(pkg, dir, tags, ldflags string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, "kernel_2712.img"), img, 0o644)
-}
-
-// addToRuntime writes into dir what makes go build compile our file together
-// with package runtime. The toolchain itself stays as it is.
-func addToRuntime(goCmd, dir string) (overlay string, err error) {
-	c := exec.Command(goCmd, "env", "GOROOT")
-	c.Stderr = os.Stderr
-	root, err := c.Output()
-	if err != nil {
-		return "", fmt.Errorf("finding TamaGo: %w", err)
-	}
-	// TamaGo installs itself on first use and writes about it before the answer.
-	lines := strings.Split(strings.TrimSpace(string(root)), "\n")
-	file := filepath.Join(dir, "preempt.go")
-	replace := map[string]string{
-		filepath.Join(lines[len(lines)-1], "src", "runtime", "raspi5.go"): file,
-	}
-	b, err := json.Marshal(map[string]any{"Replace": replace})
-	if err != nil {
-		return "", err
-	}
-	overlay = filepath.Join(dir, "overlay.json")
-	return overlay, errors.Join(os.WriteFile(file, preempt, 0o644), os.WriteFile(overlay, b, 0o644))
 }
 
 // toolchain returns the TamaGo go command, which installs itself on first use.

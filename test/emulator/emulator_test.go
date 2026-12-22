@@ -16,6 +16,16 @@ import (
 	"github.com/jeonghyeon-net/go-raspi5/internal/fat"
 )
 
+// More programs like the examples, in testdata.
+var programs = []struct {
+	name string
+	card bool
+	qemu []string
+}{
+	{name: "pauses", card: true, qemu: []string{"-icount", "shift=0,sleep=off"}},
+	{name: "reserve"},
+}
+
 // An example prints "<name> ok" as its last line if everything worked.
 var examples = []struct {
 	name   string
@@ -76,7 +86,9 @@ func newCard(t *testing.T) string {
 	return f.Name()
 }
 
-func TestExamples(t *testing.T) {
+// build makes the raspi5 command, or skips the test without an emulator.
+func build(t *testing.T) (tool string) {
+	t.Helper()
 	qemu := os.Getenv("QEMU")
 	if qemu == "" {
 		qemu = "qemu-system-aarch64"
@@ -84,10 +96,44 @@ func TestExamples(t *testing.T) {
 	if out, err := exec.Command(qemu, "-M", "help").Output(); err != nil || !bytes.Contains(out, []byte("raspi5b")) {
 		t.Skip("needs https://github.com/jeonghyeon-net/qemu-raspi5")
 	}
-	tool := filepath.Join(t.TempDir(), "raspi5.exe")
+	tool = filepath.Join(t.TempDir(), "raspi5.exe")
 	if out, err := exec.Command("go", "build", "-o", tool, "../../cmd/raspi5").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	return tool
+}
+
+// run builds and runs a program, whose last line must be "<name> ok".
+func run(t *testing.T, tool, dir, pkg string, options []string) (out []byte, err error) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, tool, append([]string{"run", "-o", dir, pkg}, options...)...)
+	c.WaitDelay = time.Second
+	out, err = c.CombinedOutput()
+	if err == nil && !strings.HasSuffix(strings.TrimSpace(string(out)), "\n"+filepath.Base(pkg)+" ok") {
+		err = errors.New("not ok")
+	}
+	return out, err
+}
+
+func TestPrograms(t *testing.T) {
+	tool := build(t)
+	for _, p := range programs {
+		t.Run(p.name, func(t *testing.T) {
+			if p.card {
+				p.qemu = append(p.qemu, "-drive", "if=sd,format=raw,file="+newCard(t))
+			}
+			out, err := run(t, tool, t.TempDir(), "./testdata/"+p.name, p.qemu)
+			t.Logf("%s", out)
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestExamples(t *testing.T) {
+	tool := build(t)
 	dirs, err := os.ReadDir("../../examples")
 	if err != nil {
 		t.Fatal(err)
@@ -125,22 +171,10 @@ func TestExamples(t *testing.T) {
 			}
 			dir := t.TempDir()
 			var out []byte
-			run := func() error {
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-				defer cancel()
-				c := exec.CommandContext(ctx, tool, append([]string{"run", "-o", dir, "../../examples/" + e.name}, e.qemu...)...)
-				c.WaitDelay = time.Second
-				var err error
-				out, err = c.CombinedOutput()
-				if err == nil && !strings.HasSuffix(strings.TrimSpace(string(out)), "\n"+e.name+" ok") {
-					err = errors.New("not ok")
-				}
-				return err
-			}
+			var err error
 			for range max(e.starts, 1) {
-				err := run()
-				for try := 1; err != nil && e.alone && try < 3; try++ {
-					err = run()
+				for try := 0; try == 0 || err != nil && e.alone && try < 3; try++ {
+					out, err = run(t, tool, dir, "../../examples/"+e.name, e.qemu)
 				}
 				if err != nil {
 					t.Fatalf("%v\n%s", err, out)

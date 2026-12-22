@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,26 +24,58 @@ func TestToolchainVersion(t *testing.T) {
 }
 
 // The first build installs TamaGo, which writes about it to standard output.
-func TestFirstBuild(t *testing.T) {
+func TestChangeRuntime(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a shell")
 	}
-	dir := t.TempDir()
+	dir, root := t.TempDir(), t.TempDir()
 	goCmd := filepath.Join(dir, "go")
-	script := "#!/bin/sh\necho tamago: installing...\necho /tamago\n"
+	script := "#!/bin/sh\necho tamago: installing...\necho " + root + "\n"
 	if err := os.WriteFile(goCmd, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	overlay, err := addToRuntime(goCmd, dir)
+	source := filepath.Join(root, "src", "runtime")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	texts := map[string]string{}
+	for _, c := range changed {
+		texts[c.file] += c.old + "\n// next\n"
+	}
+	for name, text := range texts {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name, err := changeRuntime(goCmd, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(overlay)
+	b, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"/tamago/src/runtime/raspi5.go"`) {
-		t.Errorf("overlay: %s", b)
+	var overlay struct{ Replace map[string]string }
+	if err := json.Unmarshal(b, &overlay); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"raspi5_preempt.go", "raspi5_reserve.go"} {
+		if overlay.Replace[filepath.Join(source, name)] == "" {
+			t.Errorf("%s is missing in %s", name, b)
+		}
+	}
+	for _, c := range changed {
+		b, err := os.ReadFile(overlay.Replace[filepath.Join(source, c.file)])
+		if err != nil || !strings.Contains(string(b), c.new) {
+			t.Errorf("%s does not have %q: %v", c.file, c.new, err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(source, "proc.go"), []byte("package runtime\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := changeRuntime(goCmd, dir); err == nil {
+		t.Error("a version of Go that does not fit was accepted")
 	}
 }
 
