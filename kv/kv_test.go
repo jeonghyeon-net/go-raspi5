@@ -151,6 +151,108 @@ func TestPowerCuts(t *testing.T) {
 	}
 }
 
+// small is a file on a disk with little room, which both files share.
+type small struct {
+	*disk
+	room *int
+}
+
+var errFull = errors.New("disk full")
+
+func (s *small) WriteAt(p []byte, off int64) (int, error) {
+	fits := min(len(p), max(0, len(s.now)+*s.room-int(off)))
+	grow := max(0, int(off)+fits-len(s.now))
+	n, err := s.disk.WriteAt(p[:fits], off)
+	*s.room -= grow
+	if err == nil && n < len(p) {
+		err = errFull
+	}
+	return n, err
+}
+
+func (s *small) Truncate(n int64) error {
+	*s.room += max(0, len(s.now)-int(n))
+	return s.disk.Truncate(n)
+}
+
+// TestFullDisk checks at every step, also after opening the files again, that
+// a change was made if and only if it returned no error.
+func TestFullDisk(t *testing.T) {
+	full, made := 0, 0
+	for seed := range uint64(200) {
+		r := rand.New(rand.NewPCG(seed, 2))
+		power, room := 1<<30, 200+r.IntN(1500)
+		a, b := &small{&disk{power: &power}, &room}, &small{&disk{power: &power}, &room}
+		db, err := Open(a, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{}
+		for range 100 {
+			k, v := fmt.Sprint("key", r.IntN(6)), string(bytes.Repeat([]byte{byte('a' + r.IntN(26))}, r.IntN(200)))
+			switch err := db.Put(k, []byte(v)); {
+			case err == nil:
+				want[k] = v
+				made++
+			case errors.Is(err, errFull):
+				full++
+			default:
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+			if r.IntN(10) == 0 {
+				if err := db.Compact(); err != nil && !errors.Is(err, errFull) {
+					t.Fatalf("seed %d: %v", seed, err)
+				}
+			}
+			if r.IntN(10) == 0 {
+				if db, err = Open(a, b); err != nil {
+					t.Fatalf("seed %d: %v", seed, err)
+				}
+			}
+			if got := content(t, db); !maps.Equal(got, want) {
+				t.Fatalf("seed %d: %v, want %v", seed, got, want)
+			}
+		}
+		room += 10_000
+		if err := db.Put("room", make([]byte, 1000)); err != nil {
+			t.Fatalf("seed %d, with room again: %v", seed, err)
+		}
+	}
+	if full < 1000 || made < 1000 {
+		t.Errorf("%d changes made, %d with the disk full", made, full)
+	}
+}
+
+// A database that cannot be compacted goes on, and does not try each time.
+func TestNoRoomToCompact(t *testing.T) {
+	power, room := 1<<30, 1<<30
+	a, b := &disk{power: &power}, &disk{power: &power}
+	idle := &small{b, new(int)}
+	db, err := Open(&small{a, &room}, idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := make([]byte, 100<<10)
+	for i := range 45 {
+		value[0] = byte(i)
+		if err := db.Put("key", value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if db.tried < 4 || db.tried > 6 {
+		t.Errorf("%d compactions tried in 4.5 MB", db.tried-1)
+	}
+	*idle.room = 1 << 30
+	for range 15 {
+		if err := db.Put("key", value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if db.size > 2<<20 {
+		t.Errorf("a log of %d bytes for one key of %d", db.size, len(value))
+	}
+}
+
 func openFiles(t *testing.T, dir string) (*DB, [2]*os.File) {
 	t.Helper()
 	var f [2]*os.File

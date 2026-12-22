@@ -3,7 +3,9 @@
 // Every change is appended to a log and synced before the call returns. An
 // index of the keys is kept in memory, the values stay in the file. When more
 // than half of the log is outdated, the live part is copied to the second
-// file, which then takes over. The files can be anything that implements File,
+// file, which then takes over; if there is no room for that, the log goes on
+// where it is. A change that returns an error was not made, and later ones may
+// succeed, for example when the disk is not full any more. The files can be anything that implements File,
 // such as two files of package disk or two *os.File.
 package kv
 
@@ -54,11 +56,13 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 // DB is an open database. Its methods may be called from any goroutine.
 type DB struct {
 	write sync.Mutex // serialises changes
-	err   error      // of a failed write: what is on the disk is unknown
+	err   error      // of a failed repair: what is on the disk is unknown
 	idle  File
 	gen   uint64
-	size  int64 // end of the log
-	live  int64 // bytes of it that hold current values
+	tried uint64 // the generation of the last compaction, also of a failed one
+	wait  int64  // size of the log at which the next one is worth a try
+	size  int64  // end of the log
+	live  int64  // bytes of it that hold current values
 
 	mu    sync.RWMutex // guards the fields below
 	file  File
@@ -281,23 +285,35 @@ func (db *DB) Write(b *Batch) error {
 	if len(b.frame)-frameHeader > math.MaxUint32 {
 		return errors.New("kv: batch too large")
 	}
-	if db.err = db.append(b.frame); db.err != nil {
-		return db.err
+	err := db.append(b.frame)
+	if err != nil && db.err == nil && db.size-db.live > int64(len(b.frame)) && db.compact() == nil {
+		err = db.append(b.frame) // the disk may have been full
 	}
-	if db.size > compactSize && db.live < db.size/2 {
-		db.err = db.compact()
+	if err == nil && db.size > max(compactSize, db.wait) && db.live < db.size/2 && db.compact() != nil {
+		db.wait = db.size + compactSize
 	}
-	return db.err
+	return err
 }
 
 func (db *DB) append(frame []byte) error {
-	if err := writeFrame(db.file, db.size, db.gen, frame); err != nil {
-		return err
+	err := writeFrame(db.file, db.size, db.gen, frame)
+	if err == nil {
+		if err = db.file.Sync(); err == nil {
+			return db.apply(frame[frameHeader:])
+		}
+		err = fmt.Errorf("kv: %w", err)
 	}
-	if err := db.file.Sync(); err != nil {
-		return fmt.Errorf("kv: %w", err)
+	db.err = cut(db.file, db.size)
+	return err
+}
+
+// cut removes what a failed write may have left after the first size bytes. The
+// next time that the database is opened it could count.
+func cut(f File, size int64) error {
+	if err := errors.Join(f.Truncate(size), f.Sync()); err != nil {
+		return fmt.Errorf("kv: after a failed write: %w", err)
 	}
-	return db.apply(frame[frameHeader:])
+	return nil
 }
 
 func writeFrame(f File, off int64, gen uint64, frame []byte) error {
@@ -315,16 +331,32 @@ func writeFrame(f File, off int64, gen uint64, frame []byte) error {
 func (db *DB) Compact() error {
 	db.write.Lock()
 	defer db.write.Unlock()
-	if db.err == nil {
-		db.err = db.compact()
+	if db.err != nil {
+		return db.err
 	}
-	return db.err
+	return db.compact()
 }
 
-// compact copies the live values to the idle file. Its header, written last,
-// makes it the current one.
+// compact copies the live values to the idle file, which becomes the current
+// one, or is empty after an error.
 func (db *DB) compact() error {
-	next := &DB{file: db.idle, gen: db.gen + 1, size: headerSize, index: make(map[string]value, len(db.index))}
+	db.tried = max(db.tried, db.gen) + 1
+	next := &DB{file: db.idle, gen: db.tried, size: headerSize, index: make(map[string]value, len(db.index))}
+	if err := db.copyTo(next); err != nil {
+		db.err = cut(db.idle, 0)
+		return err
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	db.idle, db.file = db.file, next.file
+	db.gen, db.size, db.live, db.index = next.gen, next.size, next.live, next.index
+	db.wait = 0
+	return nil
+}
+
+// copyTo writes the live values to next. The header, written last, makes it
+// valid.
+func (db *DB) copyTo(next *DB) error {
 	if err := next.file.Truncate(0); err != nil {
 		return fmt.Errorf("kv: %w", err)
 	}
@@ -360,12 +392,5 @@ func (db *DB) compact() error {
 	if err := next.file.Sync(); err != nil {
 		return fmt.Errorf("kv: %w", err)
 	}
-	if err := writeHeader(next.file, next.gen); err != nil {
-		return err
-	}
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	db.idle, db.file = db.file, next.file
-	db.gen, db.size, db.live, db.index = next.gen, next.size, next.live, next.index
-	return nil
+	return writeHeader(next.file, next.gen)
 }
