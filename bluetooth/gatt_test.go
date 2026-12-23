@@ -183,10 +183,97 @@ func TestGATT(t *testing.T) {
 			t.Error("read without a connection")
 		}
 		c.mu.Lock()
-		if c.subscribed != 0 {
+		if len(c.subscribers) != 0 {
 			t.Error("still subscribed")
 		}
 		c.mu.Unlock()
+	}
+}
+
+// TestSubscribers has a device that subscribed, one that did not and one that a
+// connected to itself: only the first gets what is new.
+func TestSubscribers(t *testing.T) {
+	adapters, chips := room(t, 4)
+	a, b, c, d := adapters[0], adapters[1], adapters[2], adapters[3]
+	news := &Characteristic{UUID: charA, Flags: Notify}
+	if err := a.AddService(serviceA, news); err != nil {
+		t.Fatal(err)
+	}
+	for _, one := range []*Adapter{a, d} {
+		if err := one.Advertise(Advertisement{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect := func(from, to *Adapter) *Device {
+		device, err := from.Connect(within(t, 5*time.Second), to.HCI.Address())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return device
+	}
+	find := func(device *Device) *RemoteCharacteristic {
+		found, err := device.Characteristic(serviceA, charA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	connect(a, d)
+	first := connect(b, a)
+	if err := a.HCI.LESetAdvertiseEnable(true); err != nil { // it stopped for the first
+		t.Fatal(err)
+	}
+	second := connect(c, a)
+	got, other := make(chan string, 10), make(chan string, 10)
+	if err := find(first).Subscribe(func(v []byte) { got <- string(v) }); err != nil {
+		t.Fatal(err)
+	}
+	find(second)
+	heard := make(chan []byte, 10)
+	chips[0].air.Lock()
+	for _, chip := range chips[2:] {
+		chip.tap = func(p []byte) { heard <- slices.Clone(p) }
+	}
+	chips[0].air.Unlock()
+	for _, value := range []string{"one", "two"} {
+		if err := news.Set([]byte(value)); err != nil || receive(t, got) != value {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	if len(heard) != 0 {
+		t.Errorf("a device that did not subscribe hears % x", <-heard)
+	}
+	chips[0].air.Lock()
+	for _, chip := range chips[2:] {
+		chip.tap = nil
+	}
+	chips[0].air.Unlock()
+
+	// the first leaves while another device stays, and nothing is sent for it any more
+	if err := find(second).Subscribe(func(v []byte) { other <- string(v) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		news.mu.Lock()
+		left := len(news.subscribers)
+		news.mu.Unlock()
+		if left == 1 {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("%d subscribe", left)
+		}
+	}
+	if err := news.Set([]byte("three")); err != nil || receive(t, other) != "three" || len(got) != 0 {
+		t.Errorf("after the first left: %v", err)
+	}
+	// it comes back, and has to subscribe again
+	find(connect(b, a))
+	if err := news.Set([]byte("four")); err != nil || receive(t, other) != "four" || len(got) != 0 {
+		t.Errorf("after it came back: %v", err)
 	}
 }
 

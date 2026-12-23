@@ -214,10 +214,8 @@ func (a *Adapter) closed(conn uint16, reason ble.DisconnectReason) {
 	a.mu.Lock()
 	d, on := a.devices[conn], a.advertising
 	delete(a.devices, conn)
-	if len(a.devices) == 0 {
-		for _, c := range a.chars {
-			c.subscribe(0)
-		}
+	for _, c := range a.chars {
+		c.subscribe(conn, 0)
 	}
 	a.mu.Unlock()
 	if d != nil {

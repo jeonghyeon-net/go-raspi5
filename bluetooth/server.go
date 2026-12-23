@@ -35,10 +35,10 @@ type Characteristic struct {
 	// not call the Adapter, but may call Set of other characteristics.
 	OnWrite func(value []byte) error
 
-	mu         sync.Mutex
-	value      []byte
-	subscribed uint16
-	notify     func(value []byte) error
+	mu          sync.Mutex
+	value       []byte
+	subscribers map[uint16]uint16 // by connection, what they asked for
+	notify      func(conn uint16, value []byte) error
 }
 
 // Get returns the value, which must not be modified.
@@ -48,23 +48,28 @@ func (c *Characteristic) Get() []byte {
 	return c.value
 }
 
-// Set changes the value, of at most 245 bytes, and sends it to the device that
-// subscribed to it.
+// Set changes the value, of at most 245 bytes, and sends it to the devices that
+// subscribed to it, and to no others that are connected.
 func (c *Characteristic) Set(value []byte) error {
 	if len(value) > maxValue {
 		return errors.New("bluetooth: the value is too long")
 	}
 	c.mu.Lock()
 	c.value = slices.Clone(value)
-	send := c.subscribed&1 != 0
+	var to []uint16
+	for conn, asked := range c.subscribers {
+		if asked&1 != 0 {
+			to = append(to, conn)
+		}
+	}
 	c.mu.Unlock()
-	if !send {
-		return nil
+	var errs error
+	for _, conn := range to {
+		if err := c.notify(conn, value); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("bluetooth: notifying: %w", err))
+		}
 	}
-	if err := c.notify(value); err != nil {
-		return fmt.Errorf("bluetooth: notifying: %w", err)
-	}
-	return nil
+	return errs
 }
 
 func (c *Characteristic) write(v []byte) (int, error) {
@@ -80,11 +85,37 @@ func (c *Characteristic) write(v []byte) (int, error) {
 	return len(v), nil
 }
 
-func (c *Characteristic) subscribe(v uint16) error {
+// subscribe notes what a device asked for, 0 for nothing any more.
+func (c *Characteristic) subscribe(conn, v uint16) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.subscribed = v
-	return nil
+	if v == 0 {
+		delete(c.subscribers, conn)
+		return
+	}
+	if c.subscribers == nil {
+		c.subscribers = map[uint16]uint16{}
+	}
+	c.subscribers[conn] = v
+}
+
+func (c *Characteristic) subscribed(conn uint16) uint16 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.subscribers[conn]
+}
+
+// send notifies one device of a value. One that is leaving misses it.
+func (a *Adapter) send(conn, handle uint16, value []byte) error {
+	pdu := binary.LittleEndian.AppendUint16([]byte{hci.OpHandleNotify}, handle)
+	pdu = append(pdu, value...)
+	err := a.HCI.SendACLPacket(conn, hci.CIDATT, pdu[:min(len(pdu), int(a.att.MTU(conn)))])
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.devices[conn] == nil {
+		return nil
+	}
+	return err
 }
 
 // AddService offers a service. Add all services before Advertise.
@@ -113,13 +144,7 @@ func (a *Adapter) AddService(service UUID, chars ...*Characteristic) error {
 			a.commands[value] = c
 		}
 		if c.Flags&Notify != 0 {
-			h.ReadCCCD = func() (uint16, error) {
-				c.mu.Lock()
-				defer c.mu.Unlock()
-				return c.subscribed, nil
-			}
-			h.WriteCCCD = c.subscribe
-			c.notify = func(v []byte) error { return a.att.SendNotification(value, v) }
+			c.notify = func(conn uint16, v []byte) error { return a.send(conn, value, v) }
 			last = a.att.AddLocalAttribute(hci.AttributeTypeDescriptor, decl, hci.UUIDClientCharacteristicConfig.UUID(), 0, nil)
 			a.chars[last] = c
 		}
@@ -147,14 +172,28 @@ func (a *Adapter) filter(conn uint16, pdu []byte) (handled bool) {
 		if len(pdu) < 3 {
 			return true
 		}
-		a.mu.Lock()
-		_, cccd := a.chars[le.Uint16(pdu[1:])]
-		a.mu.Unlock()
-		if cccd && len(pdu) != 5 {
+		c := a.describes(le.Uint16(pdu[1:]))
+		switch {
+		case c == nil:
+			return false
+		case len(pdu) != 5:
 			fail(le.Uint16(pdu[1:]), ble.ErrAttInvalidLength)
+		default: // hci does not tell which device subscribes
+			c.subscribe(conn, le.Uint16(pdu[3:]))
+			a.reply(conn, hci.OpWriteResponse)
+		}
+		return true
+
+	case hci.OpReadReq:
+		if len(pdu) < 3 {
 			return true
 		}
-		return false
+		c := a.describes(le.Uint16(pdu[1:]))
+		if c == nil {
+			return false
+		}
+		a.reply(conn, le.AppendUint16([]byte{hci.OpReadResponse}, c.subscribed(conn))...)
+		return true
 
 	case hci.OpWriteCmd: // hci drops it
 		if len(pdu) < 3 {
@@ -195,6 +234,13 @@ func (a *Adapter) filter(conn uint16, pdu []byte) (handled bool) {
 		return true
 	}
 	return false
+}
+
+// describes returns the characteristic with a CCCD, by its handle, or nil.
+func (a *Adapter) describes(handle uint16) *Characteristic {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.chars[handle]
 }
 
 // reply sends without waiting: the caller receives the packets that sending

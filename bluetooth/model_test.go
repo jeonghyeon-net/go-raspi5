@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 
@@ -13,14 +14,14 @@ import (
 )
 
 // chip is a model of the BCM4345C0 at the other end of a serial line, with a
-// radio that reaches one other chip.
+// radio that reaches the others in the same air.
 type chip struct {
 	t    *testing.T
 	line net.Conn
 	out  chan []byte
 
-	air      *sync.Mutex // guards both chips
-	peer     *chip
+	air      *sync.Mutex // guards all chips
+	others   []*chip
 	address  ble.MAC
 	baud     int    // the chip's speed
 	hostBaud int    // the Pi's speed
@@ -28,10 +29,19 @@ type chip struct {
 	patch    []byte // what was written to the RAM
 	resets   int
 
-	advertising, scanning, dialing, conn bool
-	data, response                       []byte // length, then what is advertised
-	fragment                             int    // the longest piece of a packet for the host
-	tap                                  func(pdu []byte)
+	advertising, scanning, dialing bool
+	dialed                         ble.MAC
+	links                          map[byte]link // by handle
+	handles                        byte          // given until now
+	data, response                 []byte        // length, then what is advertised
+	fragment                       int           // the longest piece of a packet for the host
+	tap                            func(pdu []byte)
+}
+
+// link is the other end of a connection.
+type link struct {
+	chip   *chip
+	handle byte
 }
 
 // serial is the Pi's end of the line.
@@ -49,7 +59,7 @@ func (s serial) SetBaud(baud int) error {
 
 func newChip(t *testing.T, air *sync.Mutex) *chip {
 	c := &chip{t: t, out: make(chan []byte, 1000), air: air, address: defaultAddress,
-		baud: bootBaud, fragment: 251, data: []byte{0}, response: []byte{0}}
+		baud: bootBaud, fragment: 251, links: map[byte]link{}, handles: 0x3f, data: []byte{0}, response: []byte{0}}
 	return c
 }
 
@@ -69,18 +79,28 @@ func (c *chip) open(cfg Config) (*Adapter, error) {
 
 // pair returns two adapters in reach of each other.
 func pair(t *testing.T) (a, b *Adapter, ca, cb *chip) {
+	adapters, chips := room(t, 2)
+	return adapters[0], adapters[1], chips[0], chips[1]
+}
+
+// room returns adapters in reach of each other, called a, b and so on.
+func room(t *testing.T, count int) (adapters []*Adapter, chips []*chip) {
 	air := &sync.Mutex{}
-	ca, cb = newChip(t, air), newChip(t, air)
-	ca.peer, cb.peer = cb, ca
-	a, err := ca.open(Config{Name: "a", Address: ble.MAC{1, 1, 1, 1, 1, 1}})
-	if err != nil {
-		t.Fatal(err)
+	for range count {
+		chips = append(chips, newChip(t, air))
 	}
-	b, err = cb.open(Config{Name: "b", Address: ble.MAC{2, 2, 2, 2, 2, 2}})
-	if err != nil {
-		t.Fatal(err)
+	for i, c := range chips {
+		c.others = slices.Delete(slices.Clone(chips), i, i+1)
 	}
-	return a, b, ca, cb
+	for i, c := range chips {
+		n := byte(i + 1)
+		a, err := c.open(Config{Name: string('a' + rune(i)), Address: ble.MAC{n, n, n, n, n, n}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		adapters = append(adapters, a)
+	}
+	return adapters, chips
 }
 
 func (c *chip) run() {
@@ -108,8 +128,8 @@ func (c *chip) run() {
 			c.t.Errorf("the Pi sends at %d baud, the chip listens at %d", c.hostBaud, c.baud)
 		}
 		if typ == hci.PacketACLData {
-			if c.conn {
-				c.peer.receive(p, h[1]&0x10 != 0)
+			if to, ok := c.links[h[0]]; ok {
+				to.chip.receive(to.handle, p, h[1]&0x10 != 0)
 				c.event(hci.EventNumCompPkts, 1, h[0], h[1]&0xf, 1, 0)
 			}
 		} else {
@@ -120,7 +140,7 @@ func (c *chip) run() {
 }
 
 // receive passes what the radio hears on in fragments.
-func (c *chip) receive(p []byte, continues bool) {
+func (c *chip) receive(handle byte, p []byte, continues bool) {
 	if c.tap != nil {
 		c.tap(p)
 	}
@@ -130,7 +150,7 @@ func (c *chip) receive(p []byte, continues bool) {
 	}
 	for ; len(p) > 0; flags = 0x10 {
 		n := min(len(p), c.fragment)
-		c.out <- append([]byte{hci.PacketACLData, 0x40, flags, byte(n), byte(n >> 8)}, p[:n]...)
+		c.out <- append([]byte{hci.PacketACLData, handle, flags, byte(n), byte(n >> 8)}, p[:n]...)
 		p = p[n:]
 	}
 }
@@ -190,49 +210,68 @@ func (c *chip) command(op uint16, p []byte) {
 	case opScan:
 		c.scanning = p[0] == 1
 		c.done(op, 0)
-		c.peer.meet()
+		c.look()
 	case 0x200d: // LE Create Connection
-		c.dialing = true
+		c.dialing, c.dialed = true, ble.MAC(p[6:12])
 		c.event(hci.EventCmdStatus, 0, 1, byte(op), byte(op>>8))
-		c.peer.meet()
+		c.look()
 	case 0x200e: // LE Create Connection Cancel
 		c.done(op, 0)
 		if c.dialing {
 			c.dialing = false
-			c.connected(0x02, 0)
+			c.connected(0x02, 0, 0, ble.MAC{})
 		}
 	case 0x0406: // Disconnect
 		c.event(hci.EventCmdStatus, 0, 1, byte(op), byte(op>>8))
-		for x, reason := range map[*chip]byte{c: 0x16, c.peer: 0x13} {
-			x.conn = false
-			x.event(hci.EventDisconnComplete, 0, 0x40, 0, reason)
+		if to, ok := c.links[p[0]]; ok {
+			c.leave(p[0], 0x16)
+			to.chip.leave(to.handle, 0x13)
 		}
 	default:
 		c.done(op, 0)
 	}
 }
 
-// meet lets the peer notice what c advertises.
-func (c *chip) meet() {
-	if !c.advertising {
-		return
-	}
-	if c.peer.scanning {
-		for typ, d := range map[byte][]byte{0: c.data, 4: c.response} {
-			e := append([]byte{hci.LEMetaAdvertisingReport, 1, typ, 0}, c.address[:]...)
-			e = append(e, d[:1+d[0]]...)
-			c.peer.event(hci.EventLEMeta, append(e, 0xc4)...) // -60 dBm
-		}
-	}
-	if c.peer.dialing {
-		c.peer.dialing, c.advertising = false, false
-		c.peer.connected(0, 0)
-		c.connected(0, 1)
+func (c *chip) leave(handle, reason byte) {
+	delete(c.links, handle)
+	c.event(hci.EventDisconnComplete, 0, handle, 0, reason)
+}
+
+// look lets c notice what the others advertise.
+func (c *chip) look() {
+	for _, other := range c.others {
+		other.meet()
 	}
 }
 
-func (c *chip) connected(status, role byte) {
-	c.conn = status == 0
-	e := append([]byte{hci.LEMetaConnComplete, status, 0x40, 0, role, 0}, c.peer.address[:]...)
+// meet lets the others notice what c advertises.
+func (c *chip) meet() {
+	for _, other := range c.others {
+		if c.advertising {
+			c.meets(other)
+		}
+	}
+}
+
+func (c *chip) meets(other *chip) {
+	if other.scanning {
+		for typ, d := range map[byte][]byte{0: c.data, 4: c.response} {
+			e := append([]byte{hci.LEMetaAdvertisingReport, 1, typ, 0}, c.address[:]...)
+			e = append(e, d[:1+d[0]]...)
+			other.event(hci.EventLEMeta, append(e, 0xc4)...) // -60 dBm
+		}
+	}
+	if other.dialing && other.dialed == c.address {
+		other.dialing, c.advertising = false, false
+		c.handles++
+		other.handles++
+		c.links[c.handles], other.links[other.handles] = link{other, other.handles}, link{c, c.handles}
+		other.connected(0, 0, other.handles, c.address)
+		c.connected(0, 1, c.handles, other.address)
+	}
+}
+
+func (c *chip) connected(status, role, handle byte, to ble.MAC) {
+	e := append([]byte{hci.LEMetaConnComplete, status, handle, 0, role, 0}, to[:]...)
 	c.event(hci.EventLEMeta, append(e, 24, 0, 0, 0, 0x90, 1, 0)...)
 }
