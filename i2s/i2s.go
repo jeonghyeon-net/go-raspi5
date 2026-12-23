@@ -77,6 +77,11 @@ type Stream struct {
 	shift   int // unused bits of a sample
 	in, out half
 	close   func()
+
+	read    atomic.Uint64 // blocks of input up to the last one read, or 0
+	skipped atomic.Uint64 // those of them that Write does not know yet to be lost
+	late    bool          // the last block was dropped as it came too late
+	surplus uint64        // blocks by which the output is later than it began
 }
 
 // half is one direction: two blocks of which DMA moves one while the program
@@ -174,12 +179,14 @@ func (s *Stream) Read(b []int32) error {
 	}
 	if newest := h.Moved() - 1; newest > h.next {
 		h.lost.Add(newest - h.next)
+		s.skipped.Add(newest - h.next)
 		h.next = newest
 	}
 	copy(b, h.block(h.next))
 	if h.next++; h.Moved() > h.next { // overwritten meanwhile
 		h.lost.Add(1)
 	}
+	s.read.Store(h.next)
 	if s.shift > 0 {
 		for i := range b {
 			b[i] <<= s.shift
@@ -190,19 +197,47 @@ func (s *Stream) Read(b []int32) error {
 
 // Write waits for room and copies b, a block like those of Read, to the
 // output. What comes in goes out two blocks later if it is read, changed and
-// written within a block's time less 8 frames (14 at 192 kHz).
+// written within a block's time less 8 frames (14 at 192 kHz). A block that
+// comes later is dropped, and silence is sent in its place. When the next one is
+// late too, the output waits for it, and catches up by dropping a block as soon
+// as there is time. Without Read, late blocks are sent as soon as possible.
 func (s *Stream) Write(b []int32) error {
 	h := &s.out
 	if len(b) != s.size {
 		return fmt.Errorf("i2s: write of %d samples, a block has %d", len(b), s.size)
 	}
-	if !h.used {
+	read, skipped := s.read.Load(), s.skipped.Swap(0)
+	switch {
+	case h.used:
+		made := min(skipped, s.surplus)
+		s.surplus -= made
+		h.next += skipped - made
+		h.lost.Add(skipped - made)
+	case read > 0:
+		h.used, h.next = true, read+1
+	default:
 		h.used, h.next = true, h.Moved()+1
+	}
+	if s.surplus > 0 && h.Moved()+1 < h.next {
+		s.surplus--
+		h.lost.Add(1)
+		return nil
 	}
 	if !h.Wait(h.next-1, timeout) {
 		return ErrClock
 	}
-	if playing := h.Moved(); playing >= h.next {
+	playing := h.Moved()
+	if playing >= h.next && read > 0 && !s.late {
+		s.late = true
+		h.lost.Add(1)
+		h.next++
+		return nil
+	}
+	s.late = false
+	if playing >= h.next {
+		if read > 0 {
+			s.surplus += playing + 1 - h.next
+		}
 		h.lost.Add(playing + 1 - h.next)
 		h.next = playing + 1
 	}
@@ -227,7 +262,8 @@ func (s *Stream) Overruns() uint64 {
 }
 
 // Underruns returns how many blocks of silence, or cut short, were sent since
-// the first Write because the program wrote too late.
+// the first Write because the program wrote too late, and how many were dropped
+// to catch up.
 func (s *Stream) Underruns() uint64 { return s.out.lost.Load() }
 
 // Close stops the stream and its clocks.

@@ -3,6 +3,8 @@ package i2s
 import (
 	"errors"
 	"math"
+	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -146,6 +148,101 @@ func TestLate(t *testing.T) {
 	b.hw.regs.Write(ror, 1)
 	if b.Overruns() < 4 {
 		t.Error("FIFO overflow not counted")
+	}
+}
+
+// However late some blocks are, the output soon is two blocks behind the input
+// again, and each block that is missing is counted.
+func TestLateNow(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for _, long := range []int{1, 2, 7} {
+		for _, row := range []int{1, 2, 5} { // blocks that are late one after the other
+			b := newBench(t, Config{Block: 32})
+			buf := make([]int32, 64)
+			last := 0
+			for n := range 3000 {
+				if err := b.Read(buf); err != nil {
+					t.Fatal(err)
+				}
+				read := b.Stream.in.next - 1
+				if n < row || n-last > 10 && n < 2980 && random.IntN(10) == 0 {
+					last = n + row - 1
+				}
+				if n <= last {
+					for range 1 + random.IntN(long) {
+						b.tick()
+					}
+				}
+				for i := range buf {
+					buf[i] = int32(read) + 1
+				}
+				if err := b.Write(buf); err != nil {
+					t.Fatal(err)
+				}
+				if behind := b.Stream.out.next - b.Stream.in.next; n > last+7 && behind != 2 {
+					t.Fatalf("%d in a row, up to %d blocks late: block %d goes out %d blocks later, not 2", row, long, n, behind)
+				}
+			}
+			silent, played := uint64(0), map[int32]bool{}
+			for n := uint64(2); n < b.out.moved; n++ { // the first can go out in block 2
+				if got := b.wire[n*64]; got > 0 {
+					played[got] = true
+				} else {
+					silent++
+				}
+			}
+			dropped := b.out.moved - 2 - uint64(len(played))
+			if lost := b.Underruns(); lost < max(silent, dropped) || lost > silent+dropped {
+				t.Errorf("%d in a row, up to %d blocks late: %d blocks silent, %d of the input missing, %d underruns", row, long, silent, dropped, lost)
+			}
+		}
+	}
+}
+
+// Work that never ends in time, as when the output runs ahead of the input,
+// must not silence it: it goes out a block later.
+func TestLateAlways(t *testing.T) {
+	b := newBench(t, Config{Block: 32})
+	buf := make([]int32, 64)
+	b.tick()
+	b.out.moved++ // a block that the input never had
+	for range 100 {
+		if err := b.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Write(block(1, 64)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lost := b.Underruns(); lost > 3 {
+		t.Errorf("%d of 100 blocks lost", lost)
+	}
+}
+
+// Without input there is nothing to keep up with: a late block goes out late.
+func TestLateOutput(t *testing.T) {
+	b := newBench(t, Config{Block: 32})
+	for n := range 4 {
+		if n == 2 {
+			for range 4 {
+				b.tick()
+			}
+		}
+		if err := b.Write(block(n, 64)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		b.tick()
+	}
+	var sent []int32
+	for n := range len(b.wire) / 64 {
+		if v := b.wire[n*64]; v != 0 {
+			sent = append(sent, (v>>16-1)/64)
+		}
+	}
+	if !slices.Equal(sent, []int32{0, 1, 2, 3}) || b.Underruns() == 0 {
+		t.Errorf("sent blocks %v, %d underruns", sent, b.Underruns())
 	}
 }
 
