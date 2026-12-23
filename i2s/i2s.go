@@ -82,6 +82,7 @@ type Stream struct {
 	skipped atomic.Uint64 // those of them that Write does not know yet to be lost
 	late    bool          // the last block was dropped as it came too late
 	surplus uint64        // blocks by which the output is later than it began
+	delay   atomic.Int64
 }
 
 // half is one direction: two blocks of which DMA moves one while the program
@@ -248,9 +249,16 @@ func (s *Stream) Write(b []int32) error {
 	if h.Moved() >= h.next { // it began to play meanwhile
 		h.lost.Add(1)
 	}
-	h.next++
+	if h.next++; read > 0 {
+		s.delay.Store(int64(h.next - read))
+	}
 	return nil
 }
+
+// Delay returns how many blocks after the last one read the last one written goes
+// out: 2, or more after blocks that were late, until the program catches up. It is
+// 0 before both.
+func (s *Stream) Delay() int { return int(s.delay.Load()) }
 
 // Overruns returns how many blocks of input were lost since the first Read
 // because the program read too late.

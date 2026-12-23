@@ -179,7 +179,7 @@ func TestLateNow(t *testing.T) {
 				if err := b.Write(buf); err != nil {
 					t.Fatal(err)
 				}
-				if behind := b.Stream.out.next - b.Stream.in.next; n > last+7 && behind != 2 {
+				if behind := b.Delay(); n > last+7 && behind != 2 {
 					t.Fatalf("%d in a row, up to %d blocks late: block %d goes out %d blocks later, not 2", row, long, n, behind)
 				}
 			}
