@@ -13,7 +13,8 @@ import (
 // overlay.go has the calls to these functions from the scheduler.
 //
 // A core that is not reserved takes the goroutine over if its own cannot run
-// it. That happens for a moment after the world was stopped.
+// it. After the world was stopped each core gets its goroutine back: on another one
+// all that it works with would be far away.
 
 // raspi5Reserved is indexed by m.procid, the number of the core.
 var raspi5Reserved [4]struct {
@@ -132,14 +133,29 @@ func raspi5Next() (gp *g, again bool) {
 	}
 }
 
-// raspi5Awake reports whether a core has a P, without which it cannot run Go.
+// raspi5Awake reports whether a core has a P, without which it cannot run Go, or
+// has been given one and is about to wake up.
 func raspi5Awake(core uint64) bool {
 	for _, pp := range allp {
 		if mp := pp.m.ptr(); mp != nil && mp.procid == core {
 			return true
 		}
 	}
+	for mp := allm; mp != nil; mp = mp.alllink {
+		if mp.procid == core && atomic.Loaduintptr((*uintptr)(&mp.nextp)) != 0 {
+			return true
+		}
+	}
 	return false
+}
+
+// raspi5Give gives pp to mp, which is about to wake up. At no time does it look
+// as if it had none.
+//
+//go:nowritebarrierrec
+func raspi5Give(mp *m, pp *p) {
+	atomic.Storeuintptr((*uintptr)(&mp.nextp), uintptr(unsafe.Pointer(pp)))
+	atomic.Storeuintptr((*uintptr)(&pp.m), 0)
 }
 
 // raspi5Put makes gp runnable if a reserved core is involved, or returns false.

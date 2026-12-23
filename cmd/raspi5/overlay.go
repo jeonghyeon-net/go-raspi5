@@ -40,6 +40,9 @@ var changed = []struct{ file, old, new string }{
 	{"proc.go", "\tpp.gcStopTime = nanotime()\n\tsched.stopwait--\n\tif", "\tpp.gcStopTime = nanotime()\n\tsched.stopwait--\n\traspi5Stopped()\n\tif"},
 	{"proc.go", "\t\tpp.status = _Pidle\n\t\tif runqempty(pp) {\n", "\t\tpp.status = _Pidle\n\t\tif runqempty(pp) && !raspi5Keep(pp) {\n"},
 
+	{"proc.go", "\t\t\tp.m = 0\n\t\t\tif mp.nextp != 0 {\n\t\t\t\tthrow(\"startTheWorld: inconsistent mp->nextp\")\n\t\t\t}\n\t\t\tmp.nextp.set(p)\n",
+		"\t\t\tif mp.nextp != 0 {\n\t\t\t\tthrow(\"startTheWorld: inconsistent mp->nextp\")\n\t\t\t}\n\t\t\traspi5Give(mp, p)\n"},
+
 	// the garbage collector's share of the cores
 	{"mgc.go", "startCycle(now, int(gomaxprocs), trigger)", "startCycle(now, raspi5Shared(now), trigger)"},
 	{"mgc.go", "endCycle(now, int(gomaxprocs))", "endCycle(now, int(gcCPULimiter.nprocs))"},
