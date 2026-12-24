@@ -140,9 +140,9 @@ func TestLate(t *testing.T) {
 	b.tick()
 	b.tick()
 	for n := range len(b.wire) / 64 {
-		want := map[int]int32{4: 1 << 16, 8: 65 << 16}[n]
-		if got := b.wire[n*64]; got != want {
-			t.Errorf("block %d starts with %#x, want %#x", n, got, want) // silence between
+		want := map[int]int32{4: 63 << 16, 8: 127 << 16}[n]
+		if got := b.wire[n*64+62]; got != want {
+			t.Errorf("block %d ends with %#x, want %#x", n, got, want) // silence between
 		}
 	}
 	b.hw.regs.Write(ror, 1)
@@ -185,7 +185,7 @@ func TestLateNow(t *testing.T) {
 			}
 			silent, played := uint64(0), map[int32]bool{}
 			for n := uint64(2); n < b.out.moved; n++ { // the first can go out in block 2
-				if got := b.wire[n*64]; got > 0 {
+				if got := b.wire[n*64+62]; got > 0 {
 					played[got] = true
 				} else {
 					silent++
@@ -195,6 +195,44 @@ func TestLateNow(t *testing.T) {
 			if lost := b.Underruns(); lost < max(silent, dropped) || lost > silent+dropped {
 				t.Errorf("%d in a row, up to %d blocks late: %d blocks silent, %d of the input missing, %d underruns", row, long, silent, dropped, lost)
 			}
+		}
+	}
+}
+
+// Where blocks are missing the sound fades out and in, and nothing is heard twice.
+func TestLateSoftly(t *testing.T) {
+	for _, late := range []int{1, 2, 5} {
+		b := newBench(t, Config{Block: 32})
+		buf, loud := make([]int32, 64), make([]int32, 64)
+		for i := range loud {
+			loud[i] = 1 << 30
+		}
+		for n := range 40 {
+			if err := b.Read(buf); err != nil {
+				t.Fatal(err)
+			}
+			if n == 20 {
+				for range late + 1 {
+					b.tick()
+				}
+			}
+			if err := b.Write(loud); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b.Underruns() == 0 {
+			t.Fatalf("%d late: no block is missing", late)
+		}
+		sound := b.wire[4*64:]
+		least := sound[0]
+		for i := 2; i < len(sound); i++ {
+			if step := sound[i] - sound[i-2]; max(step, -step) > 1<<30/31 {
+				t.Fatalf("%d late: a jump from %#x to %#x", late, sound[i-2], sound[i])
+			}
+			least = min(least, sound[i])
+		}
+		if least > 1<<30/31 {
+			t.Errorf("%d late: never silent", late)
 		}
 	}
 }
@@ -237,7 +275,7 @@ func TestLateOutput(t *testing.T) {
 	}
 	var sent []int32
 	for n := range len(b.wire) / 64 {
-		if v := b.wire[n*64]; v != 0 {
+		if v := b.wire[n*64+62]; v != 0 {
 			sent = append(sent, (v>>16-1)/64)
 		}
 	}

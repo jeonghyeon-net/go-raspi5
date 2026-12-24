@@ -81,6 +81,7 @@ type Stream struct {
 	read    atomic.Uint64 // blocks of input up to the last one read, or 0
 	skipped atomic.Uint64 // those of them that Write does not know yet to be lost
 	late    bool          // the last block was dropped as it came too late
+	broken  bool          // there is silence before the next block
 	surplus uint64        // blocks by which the output is later than it began
 	delay   atomic.Int64
 }
@@ -135,7 +136,7 @@ func open(c Config, hw hardware) (*Stream, error) {
 		return nil, fmt.Errorf("i2s: %w", err)
 	}
 	ring.Device, ring.Request, ring.Mem, ring.ToDevice = hw.offset+txdma, hw.txReq, hw.outAt, true
-	ring.Done = func(n int) { clear(s.out.block(uint64(n))) } // silence if Write is late
+	ring.Done = func(n int) { fade(s.out.block(uint64(n)), s.out.block(uint64(n+1))) } // for when Write is late
 	if s.out.transfer, err = hw.dma(ring); err != nil {
 		s.in.Stop()
 		return nil, fmt.Errorf("i2s: %w", err)
@@ -201,7 +202,8 @@ func (s *Stream) Read(b []int32) error {
 // written within a block's time less 8 frames (14 at 192 kHz). A block that
 // comes later is dropped, and silence is sent in its place. When the next one is
 // late too, the output waits for it, and catches up by dropping a block as soon
-// as there is time. Without Read, late blocks are sent as soon as possible.
+// as there is time. Without Read, late blocks are sent as soon as possible. The
+// sound fades into the silence and out of it, each within a block.
 func (s *Stream) Write(b []int32) error {
 	h := &s.out
 	if len(b) != s.size {
@@ -213,6 +215,7 @@ func (s *Stream) Write(b []int32) error {
 		made := min(skipped, s.surplus)
 		s.surplus -= made
 		h.next += skipped - made
+		s.broken = s.broken || skipped > made
 		h.lost.Add(skipped - made)
 	case read > 0:
 		h.used, h.next = true, read+1
@@ -229,7 +232,7 @@ func (s *Stream) Write(b []int32) error {
 	}
 	playing := h.Moved()
 	if playing >= h.next && read > 0 && !s.late {
-		s.late = true
+		s.late, s.broken = true, true
 		h.lost.Add(1)
 		h.next++
 		return nil
@@ -241,10 +244,18 @@ func (s *Stream) Write(b []int32) error {
 		}
 		h.lost.Add(playing + 1 - h.next)
 		h.next = playing + 1
+		s.broken = true
 	}
 	mem := h.block(h.next)
-	for i, v := range b {
-		mem[i] = v >> s.shift
+	if s.broken {
+		s.broken = false
+		for i, v := range b {
+			mem[i] = int32(int64(v)*int64(i/2+1)/int64(len(b)/2)) >> s.shift
+		}
+	} else {
+		for i, v := range b {
+			mem[i] = v >> s.shift
+		}
 	}
 	if h.Moved() >= h.next { // it began to play meanwhile
 		h.lost.Add(1)
@@ -253,6 +264,15 @@ func (s *Stream) Write(b []int32) error {
 		s.delay.Store(int64(h.next - read))
 	}
 	return nil
+}
+
+// fade fills a block with the way from the end of the one before to silence.
+func fade(block, before []int32) {
+	frames := int32(len(block) / 2)
+	left, right := before[len(before)-2]/frames, before[len(before)-1]/frames
+	for i := range frames {
+		block[2*i], block[2*i+1] = left*(frames-1-i), right*(frames-1-i)
+	}
 }
 
 // Delay returns how many blocks after the last one read the last one written goes
