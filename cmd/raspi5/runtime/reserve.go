@@ -91,6 +91,13 @@ func raspi5Next() (gp *g, again bool) {
 	mp := getg().m
 	own := &raspi5Reserved[mp.procid]
 	if own.g < 2 {
+		// A reserved core whose goroutine naps does not look at its timers, and the others
+		// would do so only once they have nothing else to do.
+		for _, pp := range allp {
+			if mp := pp.m.ptr(); mp != nil && raspi5Reserved[mp.procid].g > 1 {
+				pp.timers.check(0, nil)
+			}
+		}
 		for i := range raspi5Reserved {
 			r := &raspi5Reserved[i]
 			if r.ready.Load() != 0 && !raspi5Awake(uint64(i)) && r.ready.CompareAndSwap(1, 0) {

@@ -25,6 +25,7 @@ var programs = []struct {
 	{name: "pauses", card: true, qemu: []string{"-icount", "shift=0,sleep=off"}},
 	{name: "reserve"},
 	{name: "home"},
+	{name: "timers"},
 	{name: "memory", qemu: []string{"-m", "2G"}},
 }
 
