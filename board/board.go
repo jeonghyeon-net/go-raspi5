@@ -10,6 +10,7 @@ package board
 
 import (
 	"runtime/goos"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -93,8 +94,13 @@ func hwinit1() {
 
 // Watchdog resets the board unless it is called again within d (at most
 // 15 s); 0 stops it. The BCM2712 PM watchdog counts 65536 ticks a second.
+//
+//go:nosplit
 func Watchdog(d time.Duration) {
 	const pass = 0x5a000000
+	if ending.Load() {
+		return
+	}
 	if d == 0 {
 		*reg(pm + 0x1c) = pass | 0x102 // RSTC: reset off
 		return
@@ -105,15 +111,22 @@ func Watchdog(d time.Duration) {
 
 // PowerOff turns the board off (PSCI SYSTEM_OFF). Returning from main does
 // the same.
-func PowerOff() {
-	flush()
-	psci(0x84000008)
-}
+func PowerOff() { end(0x84000008) }
 
 // Reboot resets the board (PSCI SYSTEM_RESET).
-func Reboot() {
+func Reboot() { end(0x84000009) }
+
+var ending atomic.Bool
+
+// end leaves the rest to the secure firmware, which has the watchdog reset the board after
+// 0.15 ms and waits for that on this core for ever. A call of Watchdog in that time would
+// put it off: the other cores would go on until the next time the world stops, and hang.
+func end(fn uint64) {
+	ending.Store(true)
 	flush()
-	psci(0x84000009)
+	for start := nanotime(); nanotime()-start < 1e6; { // for a call that has begun
+	}
+	psci(fn)
 }
 
 // ACTLED lights (true) or clears the green ACT LED: gio_aon 9, active low.
